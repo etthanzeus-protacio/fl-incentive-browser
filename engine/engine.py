@@ -96,7 +96,17 @@ def diagnose(buckets, refs):
         result.append(r|{'Mapped district':district,'Unified model':model,'District mapping valid':bool(district) and area not in dc,'Reference rate':rate,'Rate status':state})
     return result
 
-def coverage_config(period, active=(), inactive=(), excluded=(), material_exclusions=()):
+def product_types(src):
+    """Material type from Model Data; reject conflicting unified/catalog classification."""
+    if hasattr(src,'seek'):src.seek(0)
+    b=read_book(src)
+    try:
+        md=sheet_rows(b,'Model Data')[1:];mt,mc=mapping(md,0,4);ut,uc=mapping(md,1,4)
+        ct,cc=mapping(sheet_rows(b,'Incentive Table (2)')[1:],0,10)
+        return mt,mc,ut,uc,ct,cc
+    finally:b.close()
+
+def coverage_config(period, active=(), inactive=(), excluded=(), material_exclusions=(), product_scope=None):
     """Operator-confirmed memo scope for a specific month; never infer it from old rates."""
     if not re.fullmatch(r"[0-9]{4}-(0[1-9]|1[0-2])",str(period)):
         raise ValueError('Select a valid incentive month (YYYY-MM).')
@@ -113,7 +123,12 @@ def coverage_config(period, active=(), inactive=(), excluded=(), material_exclus
         if not all(key) or not reason or key in mx: raise ValueError('Material exclusion requires unique district, exact code and reason.')
         if key[0] not in a: raise ValueError('Material exclusion must belong to an active district.')
         mx[key]=reason
-    return {'period':str(period),'active':sorted(a),'inactive':sorted(i),'excluded':sorted(x),'material_exclusions':[(d,c,mx[d,c]) for d,c in sorted(mx)]}
+    scope=product_scope or {}
+    if not isinstance(scope,dict) or any(d not in a or not isinstance(v,list) or not v or len(v)!=len(set(v)) or not set(v)<={'HP','AIOT'} for d,v in scope.items()):
+        raise ValueError('Invalid reviewed memo product scope.')
+    result={'period':str(period),'active':sorted(a),'inactive':sorted(i),'excluded':sorted(x),'material_exclusions':[(d,c,mx[d,c]) for d,c in sorted(mx)]}
+    if scope:result['product_scope']={d:sorted(v) for d,v in sorted(scope.items())}
+    return result
 
 def apply_coverage(candidates, config):
     active=set(config['active']); inactive=set(config['inactive']); excluded={tuple(x) for x in config['excluded']}
@@ -130,6 +145,10 @@ def apply_coverage(candidates, config):
             value=Decimal(0); status='Excluded — no applicable district memo'
         elif key in excluded:
             value=Decimal(0); status='Excluded — product not covered'
+        elif district in config.get('product_scope',{}) and not r.get('Verified product type'):
+            value=None; status='Review — unknown or conflicting product classification'
+        elif district in config.get('product_scope',{}) and r.get('Verified product type') not in config['product_scope'][district]:
+            value=Decimal(0); status='Excluded — outside reviewed memo product scope'
         elif district not in active:
             value=None; status='Review — memo coverage unconfirmed'
         elif rate is None:
@@ -186,7 +205,13 @@ def run(raw,master,compare=False,coverage=None,verified_rates=None,segregate_map
                 snap=active[d]; r['Original workbook rate']=r['Reference rate']; r['Reference rate']=amount(snap['rates'].get(model)); r['Memo source SHA256']=snap['sha256']; r['Rate status']='Verified memo rate' if r['Reference rate'] is not None else 'No verified memo rate'
         summary['activated_rate_sources']=[{k:v for k,v in s.items() if k!='rates'} for s in active.values()]
     if coverage is not None:
-        config=coverage_config(coverage['period'],coverage['active'],coverage['inactive'],coverage['excluded'],coverage.get('material_exclusions',[]))
+        config=coverage_config(coverage['period'],coverage['active'],coverage['inactive'],coverage['excluded'],coverage.get('material_exclusions',[]),coverage.get('product_scope'))
+        if config.get('product_scope'):
+            mt,mc,ut,uc,ct,cc=product_types(master)
+            for r in candidates:
+                d=norm(r['Mapped district']);material=norm(r.get('Material Code'));model=norm(r['Unified model'])
+                if d in config['product_scope']:
+                    typ=norm(mt.get(material)); r['Verified product type']=typ if typ in ('HP','AIOT') and typ==norm(ut.get(model)) and (model not in ct or typ==norm(ct.get(model))) and material not in mc and model not in uc and model not in cc else None
         candidates=apply_coverage(candidates,config)
         summary['coverage_config']=config
         summary['coverage_counts']=dict(Counter(r['Coverage status'] for r in candidates))

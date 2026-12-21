@@ -7,7 +7,7 @@ from datetime import datetime,timezone
 from io import BytesIO,StringIO
 from engine import read_book,norm,mapping,run,coverage_config,audit_zip
 from reference_bundle import extract_reference
-from outputs import eligibility_and_payments,build_drafts,draft_zip
+from outputs import eligibility_and_payments,build_drafts,draft_zip,funding_groups
 from memo import extract,preview,preview_xlsx
 from activation import activate,validated_snapshots
 from memo_policy import load_policy
@@ -74,7 +74,7 @@ class LocalEngine:
     def __init__(self):self.clear()
     def clear(self):self.ref=None;self.ref_version=None;self.snapshots={};self.pending=None;self.profile=None;self.profile_id=None;self.payment=None;self.payment_meta=None;self.policy=None;self.policy_info=None
     def summary(self):
-        return {'reference_version':self.ref_version,'memos':[{'district':s['district'],'period':s['period'],'source':s['source'],'version':sha(canonical(s)),'rate_count':len(s['rates'])} for s in sorted(self.snapshots.values(),key=lambda s:s['district'])],'profile':self.profile,'profile_id':self.profile_id,'payment':self.payment_meta,'memo_policy':self.policy_info}
+        return {'reference_version':self.ref_version,'memos':[{'district':s['district'],'period':s['period'],'source':s['source'],'version':sha(canonical(s)),'rate_count':len(s['rates']),'product_types':s.get('product_types')} for s in sorted(self.snapshots.values(),key=lambda s:s['district'])],'profile':self.profile,'profile_id':self.profile_id,'payment':self.payment_meta,'memo_policy':self.policy_info}
     def require_ref(self):
         if not self.ref:raise ValueError('Load the reference catalog first.')
     def invalidate(self):self.profile=None;self.profile_id=None;self.pending=None
@@ -90,17 +90,41 @@ class LocalEngine:
     def memo_preview(self,data,q):
         self.require_ref();self.pending=None;month=period(q.get('period'));name=text(q.get('filename',''),250)
         if not name.lower().endswith('.pdf') or not data.startswith(b'%PDF') or len(data)>15_000_000:raise ValueError('Select a valid PDF (up to 15 MB).')
-        m=extract(data,name,self.policy);rows,holds,unmatched=preview(BytesIO(self.ref),m,month)
-        token=sha(canonical({'ref':self.ref_version,'period':month,'sha':m['sha256'],'policy':self.policy_info}))
+        types=q.get('product_types')
+        exact_models=set()
+        if types is not None:
+            if not isinstance(types,list) or not types or any(not isinstance(v,str) for v in types) or len(types)!=len(set(types)) or not set(types)<={'HP','AIOT'}:raise ValueError('Select and review memo product scope.')
+            b=read_book(BytesIO(self.ref))
+            try:
+                sh=b['Incentive Table (2)'];sh.reset_dimensions()
+                exact_models={norm(r[0]) for r in sh.iter_rows(min_row=2,max_col=11,values_only=True) if norm(r[10]) in types and norm(r[0])}
+            finally:b.close()
+        m=extract(data,name,self.policy,exact_models)
+
+        if types is not None:
+            if not isinstance(types,list) or not types or len(types)!=len(set(types)) or not set(types)<={'HP','AIOT'}:raise ValueError('Select and review memo product scope.')
+            m['product_types']=sorted(types)
+            headers=[' '.join(line.upper().split()) for page in m.get('pages',[]) for line in page.splitlines() if 'INCENTIVE' in line.upper() and ('AIOT MODEL' in line.upper() or 'SMARTPHONE MODEL' in line.upper())]
+            aiot_headers=[h for h in headers if 'AIOT MODEL' in h]
+            if 'AIOT' in types and not aiot_headers:m['blockers'].append('AIOT table heading not reliably identified. Review the source layout before activation.')
+            if 'AIOT' not in types and aiot_headers:m['blockers'].append('AIOT table detected but AIOT not selected in product scope.')
+            if 'HP' in types and 'AIOT' in types and not any('SMARTPHONE MODEL' in h for h in aiot_headers):m['blockers'].append('Separate HP and AIOT tables require program-specific review; this version cannot combine them automatically.')
+            if len(headers)>1 and 'AIOT' in types:m['blockers'].append('Multiple product rate tables require program-specific review.')
+
+        rows,holds,unmatched=preview(BytesIO(self.ref),m,month)
+        token=sha(canonical({'ref':self.ref_version,'period':month,'sha':m['sha256'],'policy':self.policy_info,'product_types':types}))
         self.pending={'token':token,'month':month,'m':m,'ref':self.ref_version}
-        return {'token':token,'district':m['district'],'issued':m['issued'],'start':m['start'],'end':m['end'],'holds':holds,'notices':m['notices'],'resolutions':m.get('resolutions',[]),'rows':rows,'dealer_allowlist':m.get('dealer_allowlist',[]),'counts':dict(Counter(x['Status'] for x in rows)),'download':package('DRAFT_Incentive_Rates.xlsx',preview_xlsx(m,rows,holds,unmatched,month))}
+        return {'token':token,'district':m['district'],'product_types':m.get('product_types',['HP']),'issued':m['issued'],'start':m['start'],'end':m['end'],'holds':holds,'notices':m['notices'],'resolutions':m.get('resolutions',[]),'rows':rows,'dealer_allowlist':m.get('dealer_allowlist',[]),'counts':dict(Counter(x['Status'] for x in rows)),'download':package('DRAFT_Incentive_Rates.xlsx',preview_xlsx(m,rows,holds,unmatched,month))}
     def memo_activate(self,q):
         self.require_ref();p=self.pending
         if not p or q.get('token')!=p['token'] or p['ref']!=self.ref_version:raise ValueError('Extract and review the current memo again.')
         approval=text(q.get('approval',''),500);reviewer=text(q.get('reviewer',''),120);nc=q.get('noncovered',[])
         if q.get('verified') is not True or not approval or not reviewer or not isinstance(nc,list) or any(not isinstance(x,str) for x in nc):raise ValueError('Memo review, reviewer, approval reference and exclusion selection required.')
         m=p['m'];snap=activate(BytesIO(self.ref),m,p['month'],nc,reviewer+' | '+approval,True);snap['private_memo_reference']=self.policy_info
-        self.snapshots[(snap['period'],snap['district'])]=snap;self.invalidate();return self.summary()
+        k=(snap['period'],snap['district']);previous=self.snapshots.get(k)
+        if previous and previous.get('product_types',['HP'])!=snap.get('product_types',['HP']):
+            raise ValueError('Different product scope already activated for this district/month. Separate concurrent programs require review; no existing memo was overwritten.')
+        self.snapshots[k]=snap;self.invalidate();return self.summary()
     def validate_profile(self,q):
         self.require_ref();month=period(q.get('period'));active=q.get('active');inactive=q.get('inactive');exhaustive=q.get('exhaustive',[])
         for items in (active,inactive,exhaustive):
@@ -114,7 +138,14 @@ class LocalEngine:
         if not isinstance(dealer,dict) or set(dealer)!=set(active):raise ValueError('Review dealer classes for every active district.')
         for d,v in dealer.items():
             if not isinstance(v,list) or any(x not in ('RKA','SME','RSME') for x in v) or len(v)!=len(set(v)):raise ValueError('Invalid dealer class selection.')
-        excl=text(q.get('excluded',''));mat=text(q.get('material',''));config=coverage_config(month,active,inactive,lines(excl,2),lines(mat,3))
+        scope=q.get('product_scope',{})
+        excl=text(q.get('excluded',''));mat=text(q.get('material',''));config=coverage_config(month,active,inactive,lines(excl,2),lines(mat,3),scope)
+        scope=config.get('product_scope',{})
+        for d,snap in existing.items():
+            declared=snap.get('product_types')
+            if declared is not None and scope.get(d)!=declared:raise ValueError('Review the extracted product scope for '+d+'.')
+            if declared is None and d in scope and scope[d]!=['HP']:raise ValueError('Legacy memo only has reviewed HP rates. Extract the applicable memo for a different scope.')
+
         if any(d not in active for d,_ in config['excluded']):raise ValueError('Model exclusions must belong to active districts.')
         mode=q.get('wvis_credit_mode','unverified');credit=text(q.get('credit',''))
         if mode not in ('unverified','none','excluded_list','eligible_list'):raise ValueError('Invalid WVIS Credit Memo setting.')
@@ -124,7 +155,9 @@ class LocalEngine:
         if q.get('confirmed') is not True:raise ValueError('Confirm the monthly setup against approved memo and dealer evidence.')
         reviewer=text(q.get('reviewer',''),120);approval=text(q.get('approval',''),500)
         if not (reviewer and approval):raise ValueError('Reviewer and approval reference required.')
-        return {'period':month,'ref_version':self.ref_version,'snapshot_versions':{d:sha(canonical(existing[d])) for d in sorted(active)},'active':sorted(active),'inactive':sorted(inactive),'exhaustive':sorted(exhaustive),'dealer_policy':dealer,'excluded':excl,'material':mat,'mapped_nlu':q.get('mapped_nlu') is True,'wvis_credit_mode':mode,'credit':credit,'reviewer':reviewer,'approval':approval,'confirmed':True}
+        profile={'period':month,'ref_version':self.ref_version,'snapshot_versions':{d:sha(canonical(existing[d])) for d in sorted(active)},'active':sorted(active),'inactive':sorted(inactive),'exhaustive':sorted(exhaustive),'dealer_policy':dealer,'excluded':excl,'material':mat,'mapped_nlu':q.get('mapped_nlu') is True,'wvis_credit_mode':mode,'credit':credit,'reviewer':reviewer,'approval':approval,'confirmed':True}
+        if scope:profile['product_scope']=scope
+        return profile
     def save_profile(self,q):
         self.profile=self.validate_profile(q);self.profile_id=sha(canonical(self.profile));return self.summary()
     def assert_profile(self,month):
@@ -167,14 +200,27 @@ class LocalEngine:
         if type(week) is not int or not 1<=week<=6:raise ValueError('Select Week 1–6.')
         if not self.payment or q.get('payment_confirmed') is not True:raise ValueError('Load a current payment reference and confirm freshness for this run.')
         if q.get('confirmed') is not True:raise ValueError('Verify selected month and week before computing.')
-        workbook_guard(data);snaps=[self.snapshots[(month,d)] for d in p['active']];config=coverage_config(month,p['active'],p['inactive'],lines(p['excluded'],2),lines(p['material'],3))
+        workbook_guard(data);snaps=[self.snapshots[(month,d)] for d in p['active']];config=coverage_config(month,p['active'],p['inactive'],lines(p['excluded'],2),lines(p['material'],3),p.get('product_scope'))
         ref=BytesIO(self.ref);s,b,c=run(BytesIO(data),ref,False,coverage=config,verified_rates=snaps,segregate_mapped_nlu=p['mapped_nlu'])
         rows=eligibility_and_payments(c,ref,month,week,p['dealer_policy'],verified_rates=snaps,strict_memo=True,credit_memo_clear=p['credit'].splitlines(),exhaustive_dealer_policy=p['exhaustive'],payment_reference=self.payment,wvis_credit_mode=p['wvis_credit_mode'],wvis_credit_excluded=p['credit'].splitlines())
         rows=apply_zero_overrides(rows,lines(q.get('overrides',''),2),text(q.get('override_approval',''),500));d,files=build_drafts(rows,b,ref,month,week,snaps)
         provenance=self.payment_meta|{'freshness_confirmed':True,'processed_at_utc':datetime.now(timezone.utc).isoformat()};s['payment_reference']=provenance;s['monthly_profile_id']=self.profile_id;s['monthly_profile']=p;s['raw_sha256']=sha(data)
         files['Payment_Reference_Provenance.json']=json.dumps(provenance,indent=2).encode();files['Monthly_Setup_Provenance.json']=json.dumps(p|{'id':self.profile_id},indent=2).encode()
         view=['Source row','Mapped district','Unified model','Final draft incentive','Eligibility status','Payment status','Payment channel']
-        return {'counts':s['counts'],'draft':d,'review':[{k:r.get(k) for k in view} for r in rows],'payment_reference':provenance,'downloads':[package('FL_TEST_DRAFTS.zip',draft_zip(files)),package('FL_diagnostic_audit.zip',audit_zip(s,b,rows))],'individual_downloads':[package(n,f) for n,f in files.items() if n.endswith('.xlsx')]}
+        # Show every blocker, including pre-cleaning and group identity conflicts. No payment IDs in the UI.
+        _,payment_holds=funding_groups(rows);hold_rows={r['Source row'] for r in payment_holds}
+        review=[]
+        for r in rows:
+            item={k:r.get(k) for k in view}
+            if r['Source row'] in hold_rows and item['Payment status']=='Mapped':
+                item['Payment status']='Review — conflicting payout identity/account'
+            item['blocker']=r['Final draft incentive'] is None or r['Source row'] in hold_rows
+            review.append(item)
+        for reason in ('Missing IMEI','Conflicting duplicate'):
+            for r in b.get(reason,[]):
+                review.append({'Source row':r['Source row'],'Mapped district':None,'Unified model':r.get('Material Name'),'Final draft incentive':None,'Eligibility status':'Review — '+reason,'Payment status':'Not payable','Payment channel':None,'blocker':True})
+        review.sort(key=lambda r:r['Source row'])
+        return {'counts':s['counts'],'draft':d,'review':review,'payment_reference':provenance,'downloads':[package('FL_TEST_DRAFTS.zip',draft_zip(files)),package('FL_diagnostic_audit.zip',audit_zip(s,b,rows))],'individual_downloads':[package(n,f) for n,f in files.items() if n.endswith('.xlsx')]}
 
 SESSION=LocalEngine()
 def dispatch(command,metadata='{}',file_bytes=b''):

@@ -18,7 +18,7 @@ def read_pdf(data):
     if p.is_encrypted or len(p.pages)>30: raise ValueError('Encrypted PDF or over 30 pages; review manually.')
     return [x.extract_text(extraction_mode='layout') or '' for x in p.pages]
 
-def extract(data, filename='memo.pdf', policy=None):
+def extract(data, filename='memo.pdf', policy=None, exact_models=()):
     pages=read_pdf(data)
     from memo_policy import confirmed_document
     supplied=confirmed_document(policy,data,filename,pages)
@@ -31,7 +31,7 @@ def extract(data, filename='memo.pdf', policy=None):
     inside=False
     for line in lines:
         s=simple(line)
-        if 'SMARTPHONE MODEL' in s and ('INCENTIVE' in s): inside=True; continue
+        if any(h in s for h in ('SMARTPHONE MODEL','AIOT MODEL')) and 'INCENTIVE' in s: inside=True; continue
         if inside and re.search(r'^(1\.[23]|PART\s*2|TERMS AND CONDITIONS)',s):break
         if not inside or not s:continue
         m=re.match(r'^(.*?)\s+(?:₱\s*|P\s*)?([0-9][0-9,]*(?:\.\d+)?)$',s)
@@ -53,6 +53,8 @@ def extract(data, filename='memo.pdf', policy=None):
     seen={}
     for row in rows:
         matches=mapping.get(compact(row['label']))
+        if matches is None and norm(row['label']) in exact_models:
+            matches=[('Model',norm(row['label']))]  # Exact catalog identity only, never fuzzy alias.
         if matches is None: blockers.append('Unmapped memo wording: '+row['label']);continue
         for kind,key in matches:
             signature=(kind,compact(key)); rate=row['rate']
@@ -106,11 +108,11 @@ def preview(master, memo, period):
     b=read_book(master)
     try: rows=sheet_rows(b,'Incentive Table (2)')
     finally:b.close()
-    district=memo['district']; h=[norm(v) for v in rows[0]]
+    types=memo.get('product_types',['HP']); district=memo['district']; h=[norm(v) for v in rows[0]]
     if not district or district not in h:raise ValueError('Memo district not mapped to reference.')
     ix=h.index(district); out=[]; matched=set()
     for r in rows[1:]:
-        if len(r)<12 or norm(r[10])!='HP' or not norm(r[0]):continue
+        if len(r)<12 or norm(r[10]) not in types or not norm(r[0]):continue
         r=tuple(r)+(None,)*max(0,13-len(r))
         values={'Model':compact(r[0]),'Classification':compact(r[12]),'Series':compact(r[11])}
         found=[]
@@ -121,12 +123,14 @@ def preview(master, memo, period):
         best=[x[2] for x in found if x[0]==max(y[0] for y in found)] if found else []
         rates={amount(x['rate']) for x in best}; proposed=next(iter(rates)) if len(rates)==1 else None
         old=amount(r[ix]); status='No rule — review' if not best else 'Conflicting or invalid rule' if proposed is None else 'Unchanged' if old==proposed else 'Proposed change'
-        out.append({'District':district,'Model':r[0],'Series':r[11],'Classification':r[12],'Existing rate':old,'Draft rate':proposed,'Status':status,'Rule evidence':' | '.join(x['evidence'] for x in best),'Page':', '.join(str(x) for x in sorted({rule.get('page',1) for rule in best})) if best else None})
+        out.append({'District':district,'Model':r[0],'Product type':norm(r[10]),'Series':r[11],'Classification':r[12],'Existing rate':old,'Draft rate':proposed,'Status':status,'Rule evidence':' | '.join(x['evidence'] for x in best),'Page':', '.join(str(x) for x in sorted({rule.get('page',1) for rule in best})) if best else None})
     unmatched=[x for i,x in enumerate(memo['rules']) if i not in matched]
     y,m=map(int,period.split('-')); a=date(y,m,1); z=date(y,m,monthrange(y,m)[1]); holds=list(memo['blockers'])
     try:
         if date.fromisoformat(memo['start'])>a or date.fromisoformat(memo['end'])<z:holds.append('Memo does not cover entire selected month; date-specific review required.')
     except ValueError:holds.append('Coverage dates unresolved.')
+    if not rows or set(types)-{r['Product type'] for r in out}:holds.append('Selected product scope has no corresponding classified catalog rows.')
+    if 'AIOT' in types and not any(r['Product type']=='AIOT' and r['Draft rate'] is not None for r in out):holds.append('AIOT scope selected but no supported AIOT rate evidence was extracted.')
     if unmatched:holds.append('Some rules have no corresponding product in the reference.')
     if any(r['Status']=='Conflicting or invalid rule' for r in out):holds.append('Conflicting model rates.')
     return out,holds,unmatched
@@ -135,7 +139,7 @@ def preview_xlsx(memo, rows, holds, unmatched, period):
     from openpyxl import Workbook
     from outputs import write_row,style,book_bytes
     b=Workbook();s=b.active;s.title='Draft rates'
-    cols=['District','Model','Series','Classification','Existing rate','Draft rate','Status','Rule evidence','Page'];write_row(s,cols)
+    cols=['District','Model','Product type','Series','Classification','Existing rate','Draft rate','Status','Rule evidence','Page'];write_row(s,cols)
     for r in rows:write_row(s,[r.get(k) for k in cols])
     style(s);s.auto_filter.ref=s.dimensions
     q=b.create_sheet('Extracted rules'); cols=['district','type','value','rate','page','evidence'];write_row(q,cols)

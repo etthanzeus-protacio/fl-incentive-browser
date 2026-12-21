@@ -34,13 +34,15 @@ def activate(master,memo,period,noncovered,reviewer,verified):
     if not rows:raise ValueError('No generated rates.')
     excluded={norm(x) for x in noncovered}; missing={norm(r['Model']) for r in rows if r['Draft rate'] is None}
     if excluded-missing:raise ValueError('Non-covered selections must be unmatched models only.')
-    if missing-excluded:raise ValueError('Confirm non-coverage for every unmatched HP model or resolve the rule.')
+    if missing-excluded:raise ValueError('Confirm non-coverage for every unmatched model or resolve the rule.')
     rates={}
     for r in rows:
         k=norm(r['Model']); val=Decimal(0) if k in excluded else amount(r['Draft rate'])
         if val is None or not k or k in rates:raise ValueError('Invalid or duplicate product in rate table.')
         rates[k]=str(val)
-    return {'period':period,'district':memo['district'],'sha256':memo['sha256'],'source':memo['file'],'reference_sha256':source_hash(master),'catalog_sha256':catalog_hash(master),'reviewer':str(reviewer).strip(),'rates':rates,'noncovered':sorted(excluded),'resolutions':memo.get('resolutions',[]),'dealer_allowlist':memo.get('dealer_allowlist',[]),'start':memo['start'],'end':memo['end']}
+    snap={'period':period,'district':memo['district'],'sha256':memo['sha256'],'source':memo['file'],'reference_sha256':source_hash(master),'catalog_sha256':catalog_hash(master),'reviewer':str(reviewer).strip(),'rates':rates,'noncovered':sorted(excluded),'resolutions':memo.get('resolutions',[]),'dealer_allowlist':memo.get('dealer_allowlist',[]),'start':memo['start'],'end':memo['end']}
+    if 'product_types' in memo:snap['product_types']=sorted(memo['product_types'])
+    return snap
 
 def validated_snapshots(snapshots,master,period):
     out={};digest=source_hash(master);catalog=catalog_hash(master)

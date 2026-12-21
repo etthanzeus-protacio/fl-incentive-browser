@@ -49,7 +49,8 @@ def eligibility_and_payments(candidates, master, period, week, dealer_policy, ve
     for r in candidates:
         a=r['Provisional incentive']; district=norm(r['Mapped district']); dealer=norm(r.get('Customer Short Name')); staff=norm(r.get('Staff No.')); doc=norm(r.get('DO BillNo')); model=norm(r['Unified model']); stock=norm(r.get('StockType'))
         flags=[]; exclusions=[]; dm,dc=dealers.get(district,({},set())); dt=norm(dm.get(dealer)); pay=payment.get(staff); ch,acct=parse_payment(pay); ptype='HP' if norm(r.get('Material Code')).startswith('HP.') else 'AIOT' if norm(r.get('Material Code')).startswith('ACSR.') else ''
-        if a is None:flags.append('Unresolved memo or rate')
+        if r.get('Verified product type'):ptype=r['Verified product type']
+        if a is None:flags.append(r['Coverage status'].removeprefix('Review — ') if r.get('Coverage status')=='Review — unknown or conflicting product classification' else 'Unresolved memo or rate')
         if a is not None and a>0:
             if not staff or not norm(r.get('Staff')):flags.append('Missing staff identity')
             elif staff[0].isdigit():exclusions.append('Promoter staff identifier')
