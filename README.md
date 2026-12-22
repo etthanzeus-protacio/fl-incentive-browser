@@ -1,4 +1,4 @@
-# FL Incentive Hub v0.26 — browser UAT
+# FL Incentive Hub v0.27 — browser UAT
 
 Static browser application. No server-side Python, no API, no database, no app installation. All sample inputs are fictional. The public UAT must not be used to process real personal/payment/business data until approved by the company. Hosting exposes the app source and the general validation logic, including template fields. Actual memo-specific mappings, source hashes, reviewed corrections, rates, and dealer rosters are **not** included in this deployment.
 
@@ -35,3 +35,6 @@ v0.25 opens on an operator-first weekly view with setup, file and filing-period 
 
 ## v0.26 memo reader
 Recognizes explicit supported product/rate headers, repeated headers across pages, PHP/P/₱ and per-unit notation, and labeled issue/coverage variants. Evidence includes source page and line; multiple districts, conflicting dates, unsupported conditions, ambiguous headings and unsupported continuation hold activation. Exact reviewed private interpretations remain separately supported. This is a local deterministic reader, not a general AI or OCR engine; all new memos still need approval and actual-data reconciliation. No company memos or rates are embedded.
+
+## v0.27 raw-query model onboarding
+After the weekly file pair is loaded, check central candidate rows for material codes missing from the retained reference catalog. Only product metadata is displayed, with an exact-name existing-model suggestion when unambiguous. A reviewer confirms the mapping, classification and evidence through the existing catalog preview/apply gate. Rescan the same in-memory raw query; an existing-model variant can retain approved rate snapshots. A genuinely new model or changed classification must re-extract the affected memo(s) and review the monthly setup. Save reviewed changes locally for succeeding weeks. On a new month, an explicitly remembered local catalog is restored automatically while previous-month rates remain inactive; review new memos and dealer scope. No repeating Sell-Out upload is required. No payment information is stored and the payment export must be current.
