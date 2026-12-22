@@ -5,7 +5,7 @@ import base64,csv,hashlib,json,re,zipfile
 from collections import Counter
 from datetime import datetime,timezone
 from io import BytesIO,StringIO
-from engine import read_book,norm,mapping,run,coverage_config,audit_zip
+from engine import read_book,norm,mapping,run,coverage_config,audit_zip,REQUIRED
 from reference_bundle import extract_reference
 from outputs import eligibility_and_payments,build_drafts,draft_zip,funding_groups
 from memo import extract,preview,preview_xlsx
@@ -70,6 +70,37 @@ def payment_rows(data,name):
     if not clean:raise ValueError('No usable payment reference rows.')
     pay,conflicts=mapping(clean,0,1);conflicts|=invalid
     return (pay,conflicts),{'source':'User-supplied local payment snapshot A:B','filename':name,'file_sha256':sha(data),'loaded_at_utc':datetime.now(timezone.utc).isoformat(),'reference_rows':len(clean),'conflicting_or_numeric_ids':len(conflicts)}
+
+def classify_weekly_input(data,name):
+    """Identify supported input types by exact header, never by filename alone."""
+    ext=name.lower()
+    if not data or len(data)>MAX_FILE:raise ValueError('File is empty or exceeds 40 MB.')
+    if ext.endswith('.csv'):
+        try:header=next(csv.reader(StringIO(data.decode('utf-8-sig'))),[])
+        except (UnicodeDecodeError,csv.Error):raise ValueError('Payment CSV must be UTF-8.')
+        if tuple(header)==('FL No.','GCASH #'):return {'kind':'payment'}
+        raise ValueError('CSV is not the expected two-column payment reference.')
+    if not ext.endswith(('.xlsx','.xlsm')):raise ValueError('Choose XLSX raw and XLSX/XLSM/CSV payment files.')
+    workbook_guard(data)
+    b=read_book(BytesIO(data))
+    try:
+        def header(sheet,max_col=None):
+            sh=b[sheet];sh.reset_dimensions()
+            return next(sh.iter_rows(min_row=1,max_row=1,max_col=max_col,values_only=True),())
+        first=list(header(b.sheetnames[0]))
+        names=[str(v).strip() if v is not None else '' for v in first]
+        is_raw=all(h in names for h in REQUIRED)
+        pay_sheet='SUMMARY' if 'SUMMARY' in b.sheetnames else 'GCash Data' if 'GCash Data' in b.sheetnames else b.sheetnames[0] if len(b.sheetnames)==1 else None
+        is_payment=bool(pay_sheet and tuple(header(pay_sheet,2))==('FL No.','GCASH #'))
+        if is_raw and is_payment:raise ValueError('Ambiguous workbook: contains both raw and payment headers. Export separate files.')
+        if is_raw:
+            if not ext.endswith('.xlsx'):raise ValueError('Raw query must be XLSX.')
+            if len(set(h for h in names if h))!=sum(bool(h) for h in names):raise ValueError('Raw query has duplicate column headers.')
+            return {'kind':'raw'}
+        if is_payment:return {'kind':'payment'}
+        raise ValueError('Unrecognized headers: expected K3 raw query or FL No. / GCASH # payment reference.')
+    finally:b.close()
+
 
 class LocalEngine:
     def __init__(self):self.clear()
@@ -272,6 +303,8 @@ def dispatch(command,metadata='{}',file_bytes=b''):
         elif command=='reset':SESSION.clear();r=SESSION.summary()
         elif command=='import_reference':r=SESSION.import_ref(data)
         elif command=='payment':r=SESSION.load_payment(data,text(q.get('filename',''),250))
+        elif command=='classify_weekly_input':r=classify_weekly_input(data,text(q.get('filename',''),250))
+        elif command=='clear_payment':SESSION.payment=None;SESSION.payment_meta=None;r=SESSION.summary()
         elif command=='import_policy':r=SESSION.import_policy(data,q)
         elif command=='memo_preview':r=SESSION.memo_preview(data,q)
         elif command=='memo_activate':r=SESSION.memo_activate(q)
