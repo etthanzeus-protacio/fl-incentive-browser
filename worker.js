@@ -8,7 +8,7 @@ async function boot(){
  importScripts('./vendor/pyodide.js');
  py=await loadPyodide({indexURL:new URL('./vendor/',self.location.href).href});
  py.FS.mkdir('/app');py.FS.mkdir('/app/lib');
- for(const f of SOURCES)py.FS.writeFile('/app/'+f,await asset('./engine/'+f+'?v=019'));
+ for(const f of SOURCES)py.FS.writeFile('/app/'+f,await asset('./engine/'+f+'?v=022'));
  for(const f of WHEELS)py.FS.writeFile('/app/'+f,await asset('./vendor/'+f));
  py.runPython("import sys,zipfile,glob\nfor f in glob.glob('/app/*.whl'):\n    with zipfile.ZipFile(f) as z: z.extractall('/app/lib')\nsys.path[:0]=['/app','/app/lib']\nimport openpyxl,pypdf,local_engine");
  // No user-provided files have been accepted yet. All modules are ready.
