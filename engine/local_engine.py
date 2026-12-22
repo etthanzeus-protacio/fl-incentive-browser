@@ -8,7 +8,7 @@ from io import BytesIO,StringIO
 from engine import read_book,norm,mapping,run,coverage_config,audit_zip,REQUIRED
 from reference_bundle import extract_reference
 from outputs import eligibility_and_payments,build_drafts,draft_zip,funding_groups
-from memo import extract,preview,preview_xlsx,read_pdf
+from memo import extract,preview,preview_xlsx,read_pdf,table_headings
 from activation import activate,validated_snapshots
 from memo_policy import load_policy
 from overrides import apply_zero_overrides
@@ -147,12 +147,11 @@ class LocalEngine:
                     validated_snapshots([snap],BytesIO(self.ref),month)
                     return {'already_reviewed':True,'district':snap['district'],'product_types':snap.get('product_types',['HP']),'reviewer':snap['reviewer'],'start':snap['start'],'end':snap['end']}
             pages=read_pdf(data)
-            headers=[' '.join(line.upper().split()) for page in pages for line in page.splitlines() if 'INCENTIVE' in line.upper() and ('AIOT MODEL' in line.upper() or 'SMARTPHONE MODEL' in line.upper())]
-            # Only a single unambiguous supported heading permits an automatic scope suggestion.
-            # New rates still require explicit review; this does not activate or infer non-coverage.
-            if len(headers)!=1 or ('AIOT MODEL' in headers[0])==('SMARTPHONE MODEL' in headers[0]):
-                return {'scope_required':True,'reason':'Product scope could not be determined from one unambiguous memo table. Choose the verified coverage and extract again.','headings':headers[:10]}
-            types=['AIOT'] if 'AIOT MODEL' in headers[0] else ['HP']
+            heads=table_headings(pages)
+            scopes={h[2] for h in heads}
+            if len(scopes)!=1:
+                return {'scope_required':True,'reason':'Product scope could not be determined from unambiguous supported memo tables. Choose the verified coverage and extract again; unsupported layouts remain on hold.','headings':[h[1] for h in heads[:10]]}
+            types=list(scopes)
         exact_models=set()
         if types is not None:
             if not isinstance(types,list) or not types or any(not isinstance(v,str) for v in types) or len(types)!=len(set(types)) or not set(types)<={'HP','AIOT'}:raise ValueError('Select and review memo product scope.')
@@ -166,17 +165,17 @@ class LocalEngine:
         if types is not None:
             if not isinstance(types,list) or not types or len(types)!=len(set(types)) or not set(types)<={'HP','AIOT'}:raise ValueError('Select and review memo product scope.')
             m['product_types']=sorted(types)
-            headers=[' '.join(line.upper().split()) for page in m.get('pages',[]) for line in page.splitlines() if 'INCENTIVE' in line.upper() and ('AIOT MODEL' in line.upper() or 'SMARTPHONE MODEL' in line.upper())]
-            aiot_headers=[h for h in headers if 'AIOT MODEL' in h]
-            if 'AIOT' in types and not aiot_headers:m['blockers'].append('AIOT table heading not reliably identified. Review the source layout before activation.')
-            if 'AIOT' not in types and aiot_headers:m['blockers'].append('AIOT table detected but AIOT not selected in product scope.')
-            if 'HP' in types and 'AIOT' in types and not any('SMARTPHONE MODEL' in h for h in aiot_headers):m['blockers'].append('Separate HP and AIOT tables require program-specific review; this version cannot combine them automatically.')
-            if len(headers)>1 and 'AIOT' in types:m['blockers'].append('Multiple product rate tables require program-specific review.')
-
+            scopes={h[2] for h in table_headings(m.get('pages',[]))}
+            if 'AIOT' in types and 'AIOT' not in scopes:m['blockers'].append('AIOT table heading not reliably identified. Review the source layout before activation.')
+            if 'AIOT' not in types and 'AIOT' in scopes:m['blockers'].append('AIOT table detected but AIOT not selected in product scope.')
+            if 'HP' not in types and 'HP' in scopes:m['blockers'].append('HP table detected but HP not selected in product scope.')
+            if set(types)=={'HP','AIOT'}:m['blockers'].append('Separate HP and AIOT programs require program-specific review; this version cannot combine them automatically.')
+        if not m['district']:
+            raise ValueError('Memo on hold: '+ ' | '.join(m['blockers']))
         rows,holds,unmatched=preview(BytesIO(self.ref),m,month)
         token=sha(canonical({'ref':self.ref_version,'period':month,'sha':m['sha256'],'policy':self.policy_info,'product_types':types}))
         self.pending={'token':token,'month':month,'m':m,'ref':self.ref_version,'rows':rows,'holds':holds,'unmatched':unmatched}
-        result={'token':token,'district':m['district'],'product_types':m.get('product_types',['HP']),'scope_inferred':q.get('auto_scope') is True,'issued':m['issued'],'start':m['start'],'end':m['end'],'holds':holds,'notices':m['notices'],'resolutions':m.get('resolutions',[]),'rows':rows,'dealer_allowlist':m.get('dealer_allowlist',[]),'counts':dict(Counter(x['Status'] for x in rows))}
+        result={'token':token,'district':m['district'],'product_types':m.get('product_types',['HP']),'scope_inferred':q.get('auto_scope') is True,'issued':m['issued'],'start':m['start'],'end':m['end'],'holds':holds,'notices':m['notices'],'metadata_evidence':m.get('metadata_evidence',[]),'resolutions':m.get('resolutions',[]),'rows':rows,'dealer_allowlist':m.get('dealer_allowlist',[]),'counts':dict(Counter(x['Status'] for x in rows))}
         if q.get('lazy_download') is not True:result['download']=self.memo_preview_download({'token':token})['download']
         return result
     def memo_preview_download(self,q):
