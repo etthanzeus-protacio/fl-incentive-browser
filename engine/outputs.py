@@ -5,7 +5,7 @@ from decimal import Decimal
 from io import BytesIO
 import re, zipfile
 from openpyxl import Workbook
-from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+from openpyxl.styles import Font, PatternFill, Alignment, Border, Side, Color
 from openpyxl.utils import get_column_letter
 from engine import norm, read_book, sheet_rows, mapping, amount
 
@@ -135,22 +135,36 @@ def book_bytes(b):
     f=BytesIO();b.save(f);return f.getvalue()
 
 def funding_xlsx(groups,channel,period,week):
-    b=Workbook();s=b.active;s.title=period[:4];month=datetime.strptime(period,'%Y-%m').strftime('%B %Y')
-    write_row(s,[]);write_row(s,[]);write_row(s,[f'Payables for  {period[:4]}']);write_row(s,['No.','Payee','Amount (PHP)','Purpose',None,'Bank Details',None,None,'Remarks','Dingtalk Reference','OAP Reference']);write_row(s,[None,None,None,'Region','Nature','Bank','Name from Masterlist/ AP LiSt','Gcash Number' if channel=='GCash' else 'Account Number']);write_row(s,[]);write_row(s,[None,'Gcash' if channel=='GCash' else channel]);
-    # append([]) advances internal cursor; the explicit rows below fix row positions.
+    b=Workbook();s=b.active;s.title=period[:4]+(' (2)' if channel!='GCash' else '');month=datetime.strptime(period,'%Y-%m').strftime('%B %Y')
+    write_row(s,[]);write_row(s,[]);write_row(s,[f'Payables for  {period[:4]}']);write_row(s,['No.','Payee','Amount (PHP)','Purpose',None,'Bank Details',None,None,'Remarks','Dingtalk Reference','OAP Reference']);write_row(s,[None,None,None,'Region','Nature','Bank','Name from Masterlist/ AP LiSt','Gcash Number' if channel=='GCash' else 'Account Number']);write_row(s,[]);write_row(s,[None,'Gcash' if channel=='GCash' else channel])
     for i,g in enumerate(groups,1):
         region=g['district'] if channel=='GCash' else g['area'];write_row(s,[i,g['staff'],g['total'],region,'Incentives',channel.upper() if channel!='MariBank' else 'MariBank',g['staff'],g['account'],f'{region} FRONTLINER FOR {month} Week {week}'])
-        s.cell(s.max_row,8).number_format='@';s.cell(s.max_row,3).number_format='#,##0.00'
-    write_row(s,[None,'Total',sum((g['total'] for g in groups),Decimal(0))]);style(s,4)
-    for span in ('A4:A5','B4:B5','C4:C5','D4:E4','F4:H4','I4:I5','J4:J5','K4:K5'):s.merge_cells(span)
-    widths=[5.44,23.55,14.55,14.78,15.78,10.44,29.78,19,65.22,24.78,31.78]
-    for j,w in enumerate(widths,1):s.column_dimensions[get_column_letter(j)].width=w
-    s.freeze_panes='A8';s.row_dimensions[4].height=22;s.row_dimensions[5].height=30
+    write_row(s,[None,'Grand Total',sum((g['total'] for g in groups),Decimal(0))])
+    # Reproduce observed original funding-template presentation, never copy source workbooks.
+    # Keep the total immediately after data to avoid needless blank rows.
+    black='FF000000';thin=Side(style='thin',color=black);grid=Border(left=thin,right=thin,top=thin,bottom=thin)
+    plain=Font(name='Arial',size=10,color=black);bold=Font(name='Arial',size=10,bold=True,color=black)
+    blue=PatternFill('solid',fgColor=Color(theme=4,tint=0.59999))
+    accounting=r'_(* #,##0.00_);_(* \(#,##0.00\);_(* "-"??_);_(@_)'
+    s['A3'].font=bold
+    s['B7'].font=bold;s['B7'].fill=PatternFill('solid',fgColor='FFFFFF00')
     for row in s.iter_rows(min_row=4,max_row=5,max_col=11):
         for c in row:
-            c.alignment=Alignment(horizontal='center',vertical='center',wrap_text=True)
-            c.font=Font(bold=True,color='FFFFFF');c.fill=PatternFill('solid',fgColor='215746')
-    s.cell(s.max_row,3).number_format='#,##0.00';s.cell(s.max_row,3).font=Font(bold=True)
+            c.font=bold;c.border=grid;c.alignment=Alignment(horizontal='center',vertical='center',wrap_text=True)
+    for span in ('A4:A5','B4:B5','C4:C5','D4:E4','F4:H4','I4:I5','J4:J5','K4:K5'):s.merge_cells(span)
+    for row in s.iter_rows(min_row=8,max_row=s.max_row-1,max_col=11):
+        for c in row:
+            c.font=bold if c.column==1 else plain;c.border=grid;c.alignment=Alignment(vertical='center',horizontal='right' if c.column==3 else 'left' if c.column==8 else None)
+            if c.column in (3,9):c.fill=blue
+            if c.column==3:c.number_format=accounting
+            if c.column==8:c.number_format='@'
+    for c in s[s.max_row][:3]:c.font=bold;c.border=grid
+    s.cell(s.max_row,3).number_format=accounting
+    widths=[5.44,23.55,14.55,14.78,15.78,10.44,29.78,19,65.22,24.78,31.78]
+    for j,w in enumerate(widths,1):s.column_dimensions[get_column_letter(j)].width=w
+    s.freeze_panes={'GCash':'K8','BDO':'K7','MariBank':'K11'}[channel];s.row_dimensions[4].height=13.5;s.row_dimensions[5].height=30;s.row_dimensions[6].height=13.5;s.row_dimensions[7].height=15
+    for i in range(8,s.max_row):s.row_dimensions[i].height=14.4
+    s.row_dimensions[s.max_row].height=15
     s.print_title_rows='4:5';s.print_options.horizontalCentered=True
     return book_bytes(b)
 
@@ -166,7 +180,7 @@ def validate_funding_export(data,groups,channel,period,week):
         sh=b.active;sh.reset_dimensions();actual=[];totals=[]
         for r in sh.iter_rows(min_row=8,max_col=11,values_only=True):
             if not any(v is not None for v in r):continue
-            if r[0] is None and norm(r[1])=='TOTAL':totals.append(amount(r[2]));continue
+            if r[0] is None and norm(r[1]) in ('TOTAL','GRAND TOTAL'):totals.append(amount(r[2]));continue
             if not isinstance(r[0],int) or not isinstance(r[7],str) or any(v is not None for v in r[9:]):raise ValueError('Funding export contains invalid row, account type or unexpected reference.')
             actual.append((r[0],norm(r[1]),amount(r[2]),norm(r[3]),norm(r[4]),norm(r[5]),norm(r[6]),r[7],norm(r[8])))
         if actual!=expected or totals!=[sum((g['total'] for g in groups),Decimal(0))]:raise ValueError('Funding export reconciliation failed: unexpected rows, amounts, region, account, remarks or total.')
@@ -189,10 +203,25 @@ def master_xlsx(rows,groups,master,verified_rates=()):
     b=Workbook();s=b.active;s.title='IMEI Data';write_row(s,RAW_HEADERS+DERIVED)
     for r in payable_rows(rows):
         write_row(s,[r.get(k) for k in RAW_HEADERS]+[r['Mapped district'],r['Unified model'],str(r['Unified model'])+str(r['Mapped district']),r['Ecomm lookup'],r['NKA lookup'],r['Payment reference'],r['Final draft incentive'],r['Series'],r['Product type'],r['Week']]+[r['Dealer lookups']['CLU'] if norm(r['Mapped district'])=='CLU' else None]+[r['Dealer lookups'][d] for d in ('CVIS','NCR','WVIS','SLU')]);s.cell(s.max_row,1).number_format='@'
-    style(s);s.auto_filter.ref=s.dimensions
+    for c in s[1]:c.font=Font(name='Calibri',size=11,color='FF000000')
+    raw_widths=[28.4414,9.4414,45.4414,41.332,19.332,14.6641,32.332,11.1094,20.6641,13.8867,12.7773,30.4414,17.5547,10.6641,52.8867,18.5547,23,18.5547,17.8867,28.4414,46.4414,10.8867,12.6641,18.1094,15.1094,11.332,4.4414,13.6641,38.332,50.5547,10.8867,5.5547,13,11.8867,13,None,12.1094,21.4414,16.1094,10.6641,14.4414,None]
+    for j,w in enumerate(raw_widths,1):
+        if w is not None:s.column_dimensions[get_column_letter(j)].width=w
+    for c in s[1][27:]:c.fill=PatternFill('solid',fgColor=Color(theme=8))
+    s.auto_filter.ref=s.dimensions
     p=b.create_sheet('Total Incentive');write_row(p,['ECOMM','No','Remove ecom']);write_row(p,['NKA','#N/A','Remove NKA']);write_row(p,['StockType','Multibrand']);write_row(p,[]);write_row(p,['Sum of Incentive',None,None,None,None,'Type']);types=[t for t in ('HP','AIOT') if any(g[t]>0 for g in groups)] or ['HP'];write_row(p,['District','Area Grouping','Staff','Staff No.','Gcash']+types+['Grand Total'])
     for g in groups:write_row(p,[g['district'],g['area'],g['staff'],g['staff_id'],g['reference']]+[g[t] for t in types]+[g['total']])
-    write_row(p,['Grand Total',None,None,None,None]+[sum((g[t] for g in groups),Decimal(0)) for t in types]+[sum((g['total'] for g in groups),Decimal(0))]);style(p,6);p.column_dimensions['C'].width=34;p.column_dimensions['E'].width=25
+    write_row(p,['Grand Total',None,None,None,None]+[sum((g[t] for g in groups),Decimal(0)) for t in types]+[sum((g['total'] for g in groups),Decimal(0)) ])
+    # Static values in the familiar pivot-style arrangement, not a live PivotTable.
+    for j,w in enumerate([20.55,21.11,36.44,30,18.89,10.44,11.44,11.44,10.78],1):p.column_dimensions[get_column_letter(j)].width=w
+    for i in (5,6,p.max_row):
+        for c in p[i]:
+            c.font=Font(name='Calibri',size=11,bold=True,color='FF000000')
+            c.fill=PatternFill('solid',fgColor='FFDCE6F1')
+    for row in p.iter_rows(min_row=7,max_row=p.max_row,min_col=6):
+        for c in row:
+            if isinstance(c.value,(int,float)):c.number_format='#,##0.00'
+
     if hasattr(master,'seek'):master.seek(0)
     ref=read_book(master)
     try:
@@ -209,7 +238,7 @@ def master_xlsx(rows,groups,master,verified_rates=()):
                             if len(rr)<=j:rr.extend([None]*(j+1-len(rr)))
                             rr[j]=Decimal(snap['rates'][k])
                 write_row(q,rr)
-            style(q)
+            style(q);q.sheet_state='hidden'
     finally:ref.close()
     q=b.create_sheet('Draft status');write_row(q,['DRAFT ONLY — NOT FOR FILING']);write_row(q,['Static values, not the original macro/pivot workbook. Full memo dates, dealer mechanics and format validation pending.']);q.column_dimensions['A'].width=100
     return book_bytes(b)
@@ -217,7 +246,12 @@ def master_xlsx(rows,groups,master,verified_rates=()):
 def k3_xlsx(rows,period):
     b=Workbook();s=b.active;s.title='MEIIMPORT#Doc Header(FBillHead)';write_row(s,['FBillHead(RTA_t_IMEIDETAIL)','FBillNo','FREMARK1','FREMARK2','FREMARK3','FREMARK4']);write_row(s,['*Doc Header(No.)','*(Doc Header)SerialNo','(Doc Header)REMARK1','(Doc Header)REMARK2','(Doc Header)REMARK3','(Doc Header)REMARK4']);month=datetime.strptime(period,'%Y-%m').strftime('%B %Y')
     for i,r in enumerate(payable_rows(rows),1):write_row(s,[i,str(r['IMEI']),'Non-Promoter',month,'Normal',None]);s.cell(s.max_row,2).number_format='@'
-    style(s,1)
+    for row in s.iter_rows(min_row=1,max_row=2,max_col=6):
+        for c in row:
+            c.font=Font(name='SimSun',size=11,color='FF000000')
+            if c.column in (1,2):c.fill=PatternFill('solid',fgColor='FFC5D9F1')
+    for i in (1,2):s.row_dimensions[i].height=15
+    for col in ('A','D','E'):s.column_dimensions[col].width=44
     q=b.create_sheet('Import Template Description',0)
     instructions=[
         '[Instruction for Use of Template]',
@@ -234,7 +268,7 @@ def k3_xlsx(rows,period):
         '11. After enabling the multi-organization, under the importing mode of "Appending", column of the main business organization on doc header is required.',
         '12. After enabling the multi-organization, under the importing mode of "Overwriting", column value of the main business organization on doc header is not allowed to be changed.',
         '13. Org. can be blank under single organization.' ]
-    for i,line in enumerate(instructions,7):q.cell(i,1,line);q.cell(i,1).alignment=Alignment(wrap_text=True,vertical='center');q.row_dimensions[i].height=32
+    for i,line in enumerate(instructions,7):q.cell(i,1,line);q.cell(i,1).alignment=Alignment(wrap_text=True,vertical='center');q.cell(i,1).font=Font(name='Microsoft Sans Serif',size=8.25);q.row_dimensions[i].height=32
     q.column_dimensions['A'].width=110;b.active=1
     return book_bytes(b)
 
