@@ -3,36 +3,36 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://apis.google.com https://www.gstatic.com 'wasm-unsafe-eval'; style-src 'self' https://accounts.google.com/gsi/style; frame-src https://accounts.google.com https://docs.google.com https://drive.google.com; connect-src 'self' https://accounts.google.com/gsi/ https://sheets.googleapis.com https://apis.google.com https://www.googleapis.com https://docs.google.com; worker-src 'self'; img-src 'self' blob: data: https://www.gstatic.com https://ssl.gstatic.com; object-src 'none'; base-uri 'none'; form-action 'none'">
-<title>FL Hub | Browser Sync UAT</title><link rel="stylesheet" href="../style.css?v=019"><link rel="stylesheet" href="sync.css?v=1">
+<title>FL Hub | Browser Sync UAT</title><link rel="stylesheet" href="../style.css?v=027"><link rel="stylesheet" href="sync.css?v=1">
 <script src="https://accounts.google.com/gsi/client" async defer></script>
 <script src="https://apis.google.com/js/api.js" async defer></script>
-<script src="sync.js?v=2" defer></script>
+<script src="sync.js?v=028" defer></script>
 </head>
 <body>
-<header><div class="brand"><span class="logo">FL</span><div><h1>FL Incentive Hub</h1><p>Payment sync · fictional test</p></div></div><span class="tag">Browser Picker UAT · v0.21</span></header>
+<header><div class="brand"><span class="logo">FL</span><div><h1>FL Incentive Hub</h1><p>Payment sync · fictional test</p></div></div><span class="tag">Browser Sync UAT · v0.28</span></header>
 <main>
 <div class="notice"><strong>Fictional data only.</strong> Google Picker grants access to the specific file you choose. This per-file permission can allow editing that file, but this test app performs only GET requests. Select only the fictional test sheet, never the actual GCash database. No client secret needed.</div>
-<div class="heading"><h2>One-click payment sync test</h2><p>The reviewed fictional December setup and raw fixture are ready automatically. No launcher, software install, or manual payment export.</p></div>
+<div class="heading"><h2>Raw-only weekly sync test</h2><p>The fictional December setup is ready. Connect the fictional payment sheet once; then upload the exact demo raw query and generate. No manual payment export.</p></div>
 <div class="layout weekly">
 <div>
-<section class="panel"><h3>1 · Connect fictional sheet</h3>
+<section class="panel"><h3>1 · Payment connection</h3><details id="connectDetails" open><summary>One-time fictional sheet setup</summary>
 <label for="client">Web OAuth client ID</label><input id="client" type="text" placeholder="…apps.googleusercontent.com" autocomplete="off" spellcheck="false">
 <label for="key">Restricted Google Picker API key</label><input id="key" type="password" placeholder="Enter restricted browser API key" autocomplete="off" spellcheck="false">
 <label for="sheet">Fictional Sheet URL or spreadsheet ID</label><input id="sheet" type="text" placeholder="https://docs.google.com/spreadsheets/d/…" autocomplete="off" spellcheck="false">
-<p class="sub">Expected sheet title: <strong>FL Hub UAT - Fictional Payments</strong>. Tab <strong>SUMMARY</strong>, plain-text columns A:B. <a href="../demo/DEMO_Payments.xlsx">Download fictional fixture</a>.</p>
+<p class="sub">Expected sheet title: <strong>FL Hub UAT - Fictional Payments</strong>. Tab <strong>SUMMARY</strong>, plain-text fictional rows A1:B3. <a href="../demo/DEMO_Payments.xlsx">Download fictional fixture</a>.</p>
 <label class="check"><input type="checkbox" id="testConfirm">I will select only the fictional test spreadsheet, never real business data.</label>
-<div id="authStatus" role="status" class="sub">Google sign-in and the file picker open on the first test. The app requests only the per-file Google Drive scope.</div>
+<label class="check"><input type="checkbox" id="rememberConfig">Remember the verified fictional Client ID and Sheet ID on this browser only (not the token, API key or payment data).</label></details><div id="authStatus" role="status" class="sub">First test opens Google sign-in and the file picker. Only the per-file Google Drive scope is requested.</div><button id="forgetConfig" type="button" class="quiet wide">Forget fictional connection</button>
 </section>
-<section class="panel"><h3>2 · Generate</h3><p id="engineStatus" class="sub" role="status">Loading local calculation engine…</p>
+<section class="panel"><h3>2 · Upload raw &amp; generate</h3><p id="engineStatus" class="sub" role="status">Loading local calculation engine…</p>
 <div class="metrics"><div class="metric"><small>Period</small><b>Dec 2026</b></div><div class="metric"><small>Filing week</small><b>2</b></div></div>
-<p class="sub">Built-in fictional raw file: <a href="../demo/DEMO_Raw.xlsx">DEMO_Raw.xlsx</a>. It is loaded automatically for this test.</p>
-<button class="primary wide" id="generate" disabled>Select fictional sheet &amp; generate</button>
+<p class="sub">Download <a href="../demo/DEMO_Raw.xlsx" download>DEMO_Raw.xlsx</a>, then select it below. The original fixture is the only allowed file.</p><label for="rawFile">Fictional raw query (.xlsx)</label><input type="file" id="rawFile" accept=".xlsx"><div id="rawStatus" class="sub" role="status">Waiting for fictional raw query.</div>
+<button class="primary wide" id="generate" disabled>Sync payment &amp; generate</button>
 <button class="quiet wide" id="disconnect" disabled>Clear session access</button>
 </section>
 </div>
 <div>
 <section class="panel"><h3>Draft reconciliation</h3><p class="sub">Expected fixture: ₱350 across 2 payable transactions (₱250 GCash and ₱100 BDO).</p><div id="result" class="empty" role="status">No test run yet.</div><div id="exports" class="downloads"></div></section>
-<section class="panel"><h3>Fail-closed checks</h3><ul class="checklist"><li>Wrong sheet name, numeric cells, altered or missing fixture rows stop the run.</li><li>Sign-in/network failures withhold the ZIP; previous output is cleared before retry.</li><li>Only the Google Picker-selected file is used; the entered ID must match. The access token, API key, Client ID and Sheet ID are not saved.</li><li>Testing consent may expire; sign in again when prompted.</li></ul><p class="sub"><a href="../">Return to stable v0.19 demo</a></p></section>
+<section class="panel"><h3>Fail-closed checks</h3><ul class="checklist"><li>Wrong sheet name, numeric cells, altered or missing fixture rows stop the run.</li><li>Sign-in/network failures withhold the ZIP; previous output is cleared before retry.</li><li>Only the verified fictional file is used. If remembered, Client ID and Sheet ID are saved locally; access tokens, API keys, raw and payment rows are never saved. Every Generate reads only the three latest fictional fixture rows.</li><li>Testing consent may expire; sign in again when prompted.</li></ul><p class="sub"><a href="../">Return to standard batch-upload UAT</a></p></section>
 </div>
 </div>
 </main>

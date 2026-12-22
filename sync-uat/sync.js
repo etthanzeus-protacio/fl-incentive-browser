@@ -5,10 +5,15 @@
  const TITLE='FL Hub UAT - Fictional Payments';
  const ROWS=[['FL No.','GCASH #'],['FL01','09122222222'],['FL02','00123456789 /BDO']];
  const ENC=new TextEncoder();
+ const RAW_SHA='957c727b0c62c19502f71660e9e44dea1db5e80ed3f977318f1d1e2a1d1abac4';
+ const CONFIG='fl-hub-fictional-sync-v1';
+ let verifiedConfig=null,checkingRaw=false;
  let worker,seq=0,waiters=new Map(),profile=null,raw=null,ready=false,busy=false,token=null,expires=0,issuedClient=null,selectedId=null,pickerReady=false;
  const text=(id,msg,css)=>{const node=$(id);node.textContent=msg;if(css)node.className=css;};
  function clearResult(){ $('exports').replaceChildren();text('result','No filing package available.','empty'); }
  function clearAccess(){token=null;expires=0;issuedClient=null;selectedId=null;}
+ function pinned(c,id){return verifiedConfig?.client===c&&verifiedConfig?.sheet===id;}
+ function forgetConfig(){verifiedConfig=null;try{localStorage.removeItem(CONFIG)}catch{}}
  function sheetId(s){
   s=s.trim();
   if(s.startsWith('https://')){const u=new URL(s);if(u.hostname!=='docs.google.com'||u.port||u.username||u.password)throw Error('Use the fictional Google Sheets URL.');s=u.pathname.match(/^\/spreadsheets\/d\/([\w-]+)(?:\/|$)/)?.[1]||'';}
@@ -18,15 +23,41 @@
  function clientId(){const c=$('client').value.trim();if(!/^\d+-[\w-]+\.apps\.googleusercontent\.com$/.test(c))throw Error('Enter a Web application client ID (not the secret).');return c;}
  function pickerKey(){const k=$('key').value.trim();if(!/^AIza[\w-]{20,80}$/.test(k))throw Error('Enter your restricted Google Picker API key.');return k;}
  function controls(){
-  $('client').disabled=$('key').disabled=$('sheet').disabled=$('testConfirm').disabled=busy;
-  let valid=false;try{clientId();pickerKey();sheetId($('sheet').value);valid=true}catch{}
-  $('generate').disabled=!ready||!pickerReady||busy||!valid||!$('testConfirm').checked;
-  $('disconnect').disabled=busy||!token;
+  $('client').disabled=$('key').disabled=$('sheet').disabled=$('testConfirm').disabled=$('rememberConfig').disabled=busy;
+  $('rawFile').disabled=busy||checkingRaw;
+  let valid=false;
+  try{const c=clientId(),id=sheetId($('sheet').value);if(pinned(c,id)||selectedId===id)valid=true;else{pickerKey();valid=pickerReady}}catch{}
+  $('generate').disabled=!ready||busy||checkingRaw||!raw||!valid||!$('testConfirm').checked;
+  $('disconnect').disabled=busy||!token;$('forgetConfig').disabled=busy;
+ }
+ function loadConfig(){
+  try{
+   const v=JSON.parse(localStorage.getItem(CONFIG)||'null');
+   if(v&&v.schema===1&&typeof v.client==='string'&&typeof v.sheet==='string'){
+    $('client').value=v.client;$('sheet').value=v.sheet;
+    if(clientId()===v.client&&sheetId(v.sheet)===v.sheet){verifiedConfig={client:v.client,sheet:v.sheet};$('rememberConfig').checked=true;$('connectDetails').open=false;$('testConfirm').checked=true;text('authStatus','Remembered fictional connection. Sign in if prompted; no payment rows or token were saved.','sub');return}
+   }
+  }catch{}
+  forgetConfig();$('connectDetails').open=true;
  }
  for(const id of ['client','key','sheet','testConfirm']){
-  $(id).addEventListener('input',()=>{clearAccess();clearResult();controls()});
+  $(id).addEventListener('input',()=>{if(id==='client'||id==='sheet')$('testConfirm').checked=false;clearAccess();clearResult();controls()});
  }
- $('disconnect').onclick=()=>{clearAccess();clearResult();text('authStatus','Local token cleared. To revoke access, use your Google Account third-party connections.','sub');controls()};
+ $('rememberConfig').onchange=()=>{if(!$('rememberConfig').checked)forgetConfig();controls()};
+ $('forgetConfig').onclick=()=>{forgetConfig();clearAccess();$('client').value=$('key').value=$('sheet').value='';$('rememberConfig').checked=$('testConfirm').checked=false;$('connectDetails').open=true;clearResult();text('authStatus','Saved fictional connection forgotten. Re-enter settings to connect.','sub');controls()};
+ $('disconnect').onclick=()=>{clearAccess();clearResult();text('authStatus','Local token cleared. To revoke consent, use Google Account third-party connections.','sub');controls()};
+ $('rawFile').onchange=async()=>{
+  clearResult();raw=null;checkingRaw=true;controls();
+  try{
+   const f=$('rawFile').files[0];if(!f)throw Error('Select the exact fictional DEMO_Raw.xlsx fixture.');
+   if(f.size>100000)throw Error('Only the supplied fictional raw file is accepted.');
+   const bytes=new Uint8Array(await f.arrayBuffer());
+   const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
+   if(hash!==RAW_SHA)throw Error('Only the exact supplied fictional raw file is accepted. Actual queries are not supported on this test page.');
+   raw=bytes;text('rawStatus','Fictional raw file verified · December 2026 · Week 2.','status');
+  }catch(e){text('rawStatus',e.message,'status error');$('rawFile').value=''}
+  finally{checkingRaw=false;controls()}
+ };
  async function requestAsset(path){
   const r=await fetch(path,{credentials:'same-origin',cache:'no-cache'});if(!r.ok)throw Error('A fictional application asset is missing.');return new Uint8Array(await r.arrayBuffer());
  }
@@ -54,12 +85,12 @@
      callback:r=>{
       if(done)return;
       if(r.error||!r.access_token||!g.hasGrantedAllScopes(r,SCOPE)){end(Error('Google did not grant the per-file scope. Check that drive.file is enabled.'));return}
-      const granted=String(r.scope||'').split(/\s+/);if(granted.some(v=>/\/(?:drive|drive\.readonly|spreadsheets|spreadsheets\.readonly)$/.test(v))){end(Error('Unexpected broad Google permission was granted. Revoke the old app authorization and retry only the file-specific scope.'));return}
+      const granted=String(r.scope||'').split(/\s+/);if(granted.some(v=>v&&v!==SCOPE)||!granted.includes(SCOPE)){end(Error('Unexpected broad Google permission was granted. Revoke the old app authorization and retry only the file-specific scope.'));return}
       token=r.access_token;issuedClient=c;expires=Date.now()+Math.min(Number(r.expires_in)||3600,3600)*1000;end(null,token);
      },
      error_callback:()=>end(Error('Google sign-in popup could not complete. Allow the Google popup and try again.'))
     });
-    client.requestAccessToken({prompt:'select_account',include_granted_scopes:false});
+    client.requestAccessToken({prompt:verifiedConfig?.client===c?'':'select_account',include_granted_scopes:false});
    }catch{end(Error('Google sign-in could not start. Check the Web client ID and authorised JavaScript origin.'))}
   });
  }
@@ -98,7 +129,7 @@
    const r=await fetch(url,{headers:{Authorization:'Bearer '+access},credentials:'omit',cache:'no-store',signal:ac.signal,redirect:'error',referrerPolicy:'no-referrer'});
    if(!r.ok){
     if(r.status===401)clearAccess();
-    if(r.status===403)throw Error('Google denied access. Check the Picker selection, Sheets API, test user and file-specific scope.');
+    if(r.status===403){const e=Error('Google denied access. Check the Picker selection, Sheets API, test user and file-specific scope.');e.status=403;throw e;}
     if(r.status===404)throw Error('Fictional sheet not found. Verify the ID and test account.');
     throw Error('Google Sheets retrieval failed. No filing package generated.');
    }
@@ -106,11 +137,14 @@
   }catch(e){if(e.name==='AbortError')throw Error('Google Sheets retrieval timed out. Retry.');if(e instanceof TypeError)throw Error('Google Sheets connection failed. No filing package generated.');throw e}
   finally{clearTimeout(timer)}
  }
- async function retrieveSheet(id,access){
+ async function verifyTitle(id,access){
   const base='https://sheets.googleapis.com/v4/spreadsheets/'+encodeURIComponent(id);
   const metadata=await googleJSON(base+'?fields=properties%28title%29',access);
   if(metadata?.properties?.title!==TITLE)throw Error('Wrong fictional spreadsheet title. No payment rows retrieved.');
-  const values=await googleJSON(base+'/values/'+encodeURIComponent('SUMMARY!A:B')+'?valueRenderOption=UNFORMATTED_VALUE',access);
+  return base;
+ }
+ async function retrieveSheet(base,access){
+  const values=await googleJSON(base+'/values/'+encodeURIComponent('SUMMARY!A1:B3')+'?valueRenderOption=UNFORMATTED_VALUE',access);
   return paymentCSV(values.values);
  }
  function showResult(r){
@@ -128,30 +162,49 @@
   };$('exports').append(dl);
  }
  $('generate').onclick=async()=>{
-  if(!ready||busy||!$('testConfirm').checked)return;
+  if(!ready||busy||!raw||!$('testConfirm').checked)return;
   clearResult();busy=true;controls();
   try{
-   const c=clientId(),id=sheetId($('sheet').value),k=pickerKey();
-   text('result','Waiting for the fictional test Google sign-in…','status');
-   // Token request runs from the click gesture before any async network call.
+   const c=clientId(),id=sheetId($('sheet').value);
+   text('result','Waiting for fictional test Google sign-in…','status');
+   // Browser token request must be initiated from the click gesture.
    const access=await authorize(c);
-   text('authStatus','Per-file scope authorized. Choose only the expected fictional file.','sub');
-   text('result','Waiting for the fictional file selection…','status');
-   await chooseFile(id,c,k,access);
-   text('authStatus','Fictional file selected; app will send only read requests.','sub');
+   await call('clear_payment');
+   let base;
+   if(pinned(c,id)||selectedId===id){
+    try{base=await verifyTitle(id,access)}
+    catch(e){
+     if(e.status!==403)throw e;
+     selectedId=null;forgetConfig();$('connectDetails').open=true;
+     text('authStatus','File permission expired or was denied. Re-select the same fictional file with the restricted Picker key.','status error');
+     throw Error('Re-connect the fictional sheet. No payment rows retrieved or draft generated.');
+    }
+   }else{
+    text('authStatus','Per-file scope authorized. Choose only the expected fictional file.','sub');
+    await chooseFile(id,c,pickerKey(),access);
+    base=await verifyTitle(id,access);
+   }
    text('result','Retrieving current fictional Sheet…','status');
-   const csv=await retrieveSheet(id,access);
+   const csv=await retrieveSheet(base,access);
    const state=await call('payment',{filename:'Google_Browser_UAT_Payments.csv'},csv);
    text('result','Computing and reconciling locally…','status');
    const r=await call('process',{period:'2026-12',week:2,confirmed:true,payment_confirmed:true,confirmation_method:'generate_click',profile_id:state.profile_id,payment_sha256:state.payment.file_sha256,overrides:'',override_approval:''},raw);
    showResult(r);
-  }catch(e){clearResult();text('result',e.message||'Test failed. No filing package generated.','status error')}
+   if($('rememberConfig').checked){
+    verifiedConfig={client:c,sheet:id};
+    try{localStorage.setItem(CONFIG,JSON.stringify({schema:1,...verifiedConfig}));$('connectDetails').open=false;text('authStatus','Verified fictional connection remembered locally. Token, Picker key and payment rows are not saved.','status')}
+    catch{text('authStatus','Sheet verified. Browser could not remember connection settings.','status error')}
+   }else{text('authStatus','Fictional payment data retrieved freshly for this run.','status')}
+  }catch(e){
+   clearResult();try{await call('clear_payment')}catch{}
+   text('result',e.message||'Test failed. No filing package generated.','status error')
+  }
   finally{busy=false;controls()}
  };
  async function start(){
   try{
-   const [setup,asset]=await Promise.all([requestAsset('reviewed-fixture.json'),requestAsset('../demo/DEMO_Raw.xlsx')]);raw=asset;
-   worker=new Worker('../worker.js?v=019');
+   const setup=await requestAsset('reviewed-fixture.json');
+   worker=new Worker('../worker.js?v=027');
    const boot=new Promise((resolve,reject)=>{
     worker.onmessage=e=>{
      const m=e.data;
@@ -163,8 +216,8 @@
    });
    await boot;profile=await call('resume_local_setup',{period:'2026-12'},setup);
    if(profile.profile?.period!=='2026-12'||profile.payment)throw Error('Incorrect fictional setup.');
-   ready=true;text('engineStatus','Reviewed fictional setup and raw file ready.','status');controls();
+   ready=true;text('engineStatus','Reviewed fictional setup ready. Upload the fictional raw file.','status');controls();
   }catch(e){text('engineStatus',e.message||'Unable to load the demo.','status error')}
  }
- controls();loadPicker();start();
+ loadConfig();controls();loadPicker();start();
 })();
