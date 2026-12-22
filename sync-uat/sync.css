@@ -1,0 +1,7 @@
+.heading p { max-width: 66ch; }
+.checklist { margin:.6rem 0 .8rem; padding-left:1.3rem; color:#526a5b; }
+.checklist li { margin:.45rem 0; }
+a { color:#176b4c; text-decoration:underline; }
+.metric b { font-size:20px; }
+#result { overflow-wrap:anywhere; }
+#exports .primary { width:100%; font-size:14px; }
