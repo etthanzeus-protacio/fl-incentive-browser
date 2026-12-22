@@ -2,7 +2,7 @@
 from collections import defaultdict
 from io import BytesIO
 from openpyxl import load_workbook
-from engine import norm
+from engine import norm,raw_records,clean
 from activation import catalog_hash
 
 def groups(book):
@@ -74,3 +74,34 @@ def stage(ref,q,snapshots):
         buf=BytesIO();b.save(buf);data=buf.getvalue()
         return data,stale,{'model':model,'before':g,'after':new,'added_material':code if code and norm(code) not in owners else None,'reviewer':reviewer,'evidence':evidence,'catalog_sha256':catalog_hash(BytesIO(data))}
     finally:b.close()
+
+
+def scan_unknown_materials(ref, raw):
+    """Read only central candidates. Return product metadata, never IMEIs or accounts.
+
+    A same-name catalog match is merely a suggestion; no inferred model, rate,
+    classification or material code is ever written here.
+    """
+    b=load_workbook(BytesIO(ref),data_only=True)
+    try:gs,owners=groups(b)
+    finally:b.close()
+    unknown={}
+    for row in clean(raw_records(BytesIO(raw))).get('Central candidate',[]):
+        code=norm(row.get('Material Code'))
+        if code in owners:continue
+        item=unknown.setdefault(code,{'code':code,'names':set(),'count':0,'blank_name':False})
+        name=str(row.get('Material Name') or '').strip()
+        if name:item['names'].add(name[:250])
+        if not name or len(name)>250:item['blank_name']=True
+        item['count']+=1
+    out=[]
+    for key,item in sorted(unknown.items()):
+        names=item['names']
+        normalized={norm(n) for n in names}
+        g=gs.get(next(iter(normalized))) if len(normalized)==1 and not item['blank_name'] else None
+        candidate=g if g and not g['conflict'] and g['catalog_rows']==1 else None
+        editable=bool(key and len(key)<=250 and not any(ord(c)<32 for c in key))
+        out.append({'code':key,'names':sorted(names)[:5],'count':item['count'],
+                    'multiple_names':len(normalized)>1 or item['blank_name'],
+                    'editable':editable,'suggestion':candidate if editable else None})
+    return {'total':len(out),'rows':out[:200],'more':max(0,len(out)-200)}

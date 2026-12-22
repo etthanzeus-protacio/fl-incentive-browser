@@ -12,7 +12,7 @@ from memo import extract,preview,preview_xlsx,read_pdf,table_headings
 from activation import activate,validated_snapshots
 from memo_policy import load_policy
 from overrides import apply_zero_overrides
-from catalog import list_groups,stage
+from catalog import list_groups,stage,scan_unknown_materials
 
 DISTRICTS=('MIN','NCR','CLU','SLU','CVIS','WVIS')
 MAX_FILE=40_000_000
@@ -192,6 +192,8 @@ class LocalEngine:
         if previous and previous.get('product_types',['HP'])!=snap.get('product_types',['HP']):
             raise ValueError('Different product scope already activated for this district/month. Separate concurrent programs require review; no existing memo was overwritten.')
         self.snapshots[k]=snap;self.requires_memo.discard(k);self.invalidate();return self.summary()
+    def catalog_scan(self,data):
+        self.require_ref();workbook_guard(data);return scan_unknown_materials(self.ref,data)
     def catalog_list(self):
         self.require_ref()
         return {'groups':list_groups(self.ref)}
@@ -345,6 +347,7 @@ def dispatch(command,metadata='{}',file_bytes=b''):
         elif command=='memo_preview':r=SESSION.memo_preview(data,q)
         elif command=='memo_activate':r=SESSION.memo_activate(q)
         elif command=='memo_preview_download':r=SESSION.memo_preview_download(q)
+        elif command=='catalog_scan':r=SESSION.catalog_scan(data)
         elif command=='catalog_list':r=SESSION.catalog_list()
         elif command=='catalog_preview':r=SESSION.catalog_preview(q)
         elif command=='catalog_apply':r=SESSION.catalog_apply(q)
