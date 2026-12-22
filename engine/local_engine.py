@@ -8,7 +8,7 @@ from io import BytesIO,StringIO
 from engine import read_book,norm,mapping,run,coverage_config,audit_zip,REQUIRED
 from reference_bundle import extract_reference
 from outputs import eligibility_and_payments,build_drafts,draft_zip,funding_groups
-from memo import extract,preview,preview_xlsx
+from memo import extract,preview,preview_xlsx,read_pdf
 from activation import activate,validated_snapshots
 from memo_policy import load_policy
 from overrides import apply_zero_overrides
@@ -138,7 +138,21 @@ class LocalEngine:
     def memo_preview(self,data,q):
         self.require_ref();self.pending=None;month=period(q.get('period'));name=text(q.get('filename',''),250)
         if not name.lower().endswith('.pdf') or not data.startswith(b'%PDF') or len(data)>15_000_000:raise ValueError('Select a valid PDF (up to 15 MB).')
-        types=q.get('product_types')
+        types=q.get('product_types'); pages=None
+        if q.get('auto_scope') is True and types is not None:raise ValueError('Choose automatic scope or manual scope, not both.')
+        # Re-selecting an exact already-reviewed PDF is not a new memo review.
+        if q.get('auto_scope') is True:
+            for snap in self.snapshots.values():
+                if snap.get('period')==month and snap.get('sha256')==sha(data):
+                    validated_snapshots([snap],BytesIO(self.ref),month)
+                    return {'already_reviewed':True,'district':snap['district'],'product_types':snap.get('product_types',['HP']),'reviewer':snap['reviewer'],'start':snap['start'],'end':snap['end']}
+            pages=read_pdf(data)
+            headers=[' '.join(line.upper().split()) for page in pages for line in page.splitlines() if 'INCENTIVE' in line.upper() and ('AIOT MODEL' in line.upper() or 'SMARTPHONE MODEL' in line.upper())]
+            # Only a single unambiguous supported heading permits an automatic scope suggestion.
+            # New rates still require explicit review; this does not activate or infer non-coverage.
+            if len(headers)!=1 or ('AIOT MODEL' in headers[0])==('SMARTPHONE MODEL' in headers[0]):
+                return {'scope_required':True,'reason':'Product scope could not be determined from one unambiguous memo table. Choose the verified coverage and extract again.','headings':headers[:10]}
+            types=['AIOT'] if 'AIOT MODEL' in headers[0] else ['HP']
         exact_models=set()
         if types is not None:
             if not isinstance(types,list) or not types or any(not isinstance(v,str) for v in types) or len(types)!=len(set(types)) or not set(types)<={'HP','AIOT'}:raise ValueError('Select and review memo product scope.')
@@ -147,7 +161,7 @@ class LocalEngine:
                 sh=b['Incentive Table (2)'];sh.reset_dimensions()
                 exact_models={norm(r[0]) for r in sh.iter_rows(min_row=2,max_col=11,values_only=True) if norm(r[10]) in types and norm(r[0])}
             finally:b.close()
-        m=extract(data,name,self.policy,exact_models)
+        m=extract(data,name,self.policy,exact_models,pages=pages)
 
         if types is not None:
             if not isinstance(types,list) or not types or len(types)!=len(set(types)) or not set(types)<={'HP','AIOT'}:raise ValueError('Select and review memo product scope.')
@@ -161,8 +175,14 @@ class LocalEngine:
 
         rows,holds,unmatched=preview(BytesIO(self.ref),m,month)
         token=sha(canonical({'ref':self.ref_version,'period':month,'sha':m['sha256'],'policy':self.policy_info,'product_types':types}))
-        self.pending={'token':token,'month':month,'m':m,'ref':self.ref_version}
-        return {'token':token,'district':m['district'],'product_types':m.get('product_types',['HP']),'issued':m['issued'],'start':m['start'],'end':m['end'],'holds':holds,'notices':m['notices'],'resolutions':m.get('resolutions',[]),'rows':rows,'dealer_allowlist':m.get('dealer_allowlist',[]),'counts':dict(Counter(x['Status'] for x in rows)),'download':package('DRAFT_Incentive_Rates.xlsx',preview_xlsx(m,rows,holds,unmatched,month))}
+        self.pending={'token':token,'month':month,'m':m,'ref':self.ref_version,'rows':rows,'holds':holds,'unmatched':unmatched}
+        result={'token':token,'district':m['district'],'product_types':m.get('product_types',['HP']),'scope_inferred':q.get('auto_scope') is True,'issued':m['issued'],'start':m['start'],'end':m['end'],'holds':holds,'notices':m['notices'],'resolutions':m.get('resolutions',[]),'rows':rows,'dealer_allowlist':m.get('dealer_allowlist',[]),'counts':dict(Counter(x['Status'] for x in rows))}
+        if q.get('lazy_download') is not True:result['download']=self.memo_preview_download({'token':token})['download']
+        return result
+    def memo_preview_download(self,q):
+        pending=self.pending
+        if not pending or q.get('token')!=pending['token'] or pending['ref']!=self.ref_version:raise ValueError('Extract the selected memo again before downloading preview.')
+        return {'download':package('DRAFT_Incentive_Rates.xlsx',preview_xlsx(pending['m'],pending['rows'],pending['holds'],pending['unmatched'],pending['month']))}
     def memo_activate(self,q):
         self.require_ref();p=self.pending
         if not p or q.get('token')!=p['token'] or p['ref']!=self.ref_version:raise ValueError('Extract and review the current memo again.')
@@ -325,6 +345,7 @@ def dispatch(command,metadata='{}',file_bytes=b''):
         elif command=='import_policy':r=SESSION.import_policy(data,q)
         elif command=='memo_preview':r=SESSION.memo_preview(data,q)
         elif command=='memo_activate':r=SESSION.memo_activate(q)
+        elif command=='memo_preview_download':r=SESSION.memo_preview_download(q)
         elif command=='catalog_list':r=SESSION.catalog_list()
         elif command=='catalog_preview':r=SESSION.catalog_preview(q)
         elif command=='catalog_apply':r=SESSION.catalog_apply(q)
