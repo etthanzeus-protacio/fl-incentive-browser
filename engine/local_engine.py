@@ -12,6 +12,7 @@ from memo import extract,preview,preview_xlsx
 from activation import activate,validated_snapshots
 from memo_policy import load_policy
 from overrides import apply_zero_overrides
+from catalog import list_groups,stage
 
 DISTRICTS=('MIN','NCR','CLU','SLU','CVIS','WVIS')
 MAX_FILE=40_000_000
@@ -68,13 +69,13 @@ def payment_rows(data,name):
         else:invalid.add(k);clean.append((k,''))
     if not clean:raise ValueError('No usable payment reference rows.')
     pay,conflicts=mapping(clean,0,1);conflicts|=invalid
-    return (pay,conflicts),{'source':'User-supplied local payment snapshot A:B','file_sha256':sha(data),'loaded_at_utc':datetime.now(timezone.utc).isoformat(),'reference_rows':len(clean),'conflicting_or_numeric_ids':len(conflicts)}
+    return (pay,conflicts),{'source':'User-supplied local payment snapshot A:B','filename':name,'file_sha256':sha(data),'loaded_at_utc':datetime.now(timezone.utc).isoformat(),'reference_rows':len(clean),'conflicting_or_numeric_ids':len(conflicts)}
 
 class LocalEngine:
     def __init__(self):self.clear()
-    def clear(self):self.ref=None;self.ref_version=None;self.snapshots={};self.pending=None;self.profile=None;self.profile_id=None;self.payment=None;self.payment_meta=None;self.policy=None;self.policy_info=None
+    def clear(self):self.ref=None;self.ref_version=None;self.snapshots={};self.pending=None;self.profile=None;self.profile_id=None;self.payment=None;self.payment_meta=None;self.policy=None;self.policy_info=None;self.catalog_pending=None;self.catalog_edits=[];self.requires_memo=set()
     def summary(self):
-        return {'reference_version':self.ref_version,'memos':[{'district':s['district'],'period':s['period'],'source':s['source'],'version':sha(canonical(s)),'rate_count':len(s['rates']),'product_types':s.get('product_types')} for s in sorted(self.snapshots.values(),key=lambda s:s['district'])],'profile':self.profile,'profile_id':self.profile_id,'payment':self.payment_meta,'memo_policy':self.policy_info}
+        return {'reference_version':self.ref_version,'memos':[{'district':s['district'],'period':s['period'],'source':s['source'],'version':sha(canonical(s)),'rate_count':len(s['rates']),'product_types':s.get('product_types')} for s in sorted(self.snapshots.values(),key=lambda s:s['district'])],'profile':self.profile,'profile_id':self.profile_id,'payment':self.payment_meta,'memo_policy':self.policy_info,'catalog_edit_count':len(self.catalog_edits)}
     def require_ref(self):
         if not self.ref:raise ValueError('Load the reference catalog first.')
     def invalidate(self):self.profile=None;self.profile_id=None;self.pending=None
@@ -124,13 +125,43 @@ class LocalEngine:
         k=(snap['period'],snap['district']);previous=self.snapshots.get(k)
         if previous and previous.get('product_types',['HP'])!=snap.get('product_types',['HP']):
             raise ValueError('Different product scope already activated for this district/month. Separate concurrent programs require review; no existing memo was overwritten.')
-        self.snapshots[k]=snap;self.invalidate();return self.summary()
+        self.snapshots[k]=snap;self.requires_memo.discard(k);self.invalidate();return self.summary()
+    def catalog_list(self):
+        self.require_ref()
+        return {'groups':list_groups(self.ref)}
+    def catalog_context(self):
+        return sha(canonical({'ref':self.ref_version,'profile':self.profile_id,'memos':[sha(canonical(s)) for s in self.snapshots.values()]}))
+    def catalog_preview(self,q):
+        self.require_ref();self.catalog_pending=None
+        if len(self.catalog_edits)>=500:raise ValueError('Catalog edit limit reached. Start a reviewed source catalog.')
+        data,stale,event=stage(self.ref,q,self.snapshots)
+        token=sha(canonical({'context':self.catalog_context(),'event':event,'new_ref':sha(data)}))
+        self.catalog_pending=(token,self.catalog_context(),data,stale,event)
+        return {'token':token,'event':event,'invalidated':[{'period':m,'district':d} for m,d in stale]}
+    def catalog_apply(self,q):
+        if not self.catalog_pending or q.get('confirmed') is not True:raise ValueError('Preview and confirm the catalog edit first.')
+        token,context,data,stale,event=self.catalog_pending
+        if q.get('token')!=token or context!=self.catalog_context():raise ValueError('Catalog or setup changed. Preview the edit again.')
+        old_profile=self.profile;old_ref=self.ref_version;self.catalog_pending=None
+        self.ref=data;self.ref_version=sha(data);event=event|{'old_ref':old_ref,'new_ref':self.ref_version,'edited_at_utc':datetime.now(timezone.utc).isoformat(),'invalidated':[list(k) for k in stale]}
+        self.catalog_edits.append(event);self.invalidate()
+        for k in list(self.snapshots):
+            if k in stale:del self.snapshots[k];self.requires_memo.add(k)
+            else:
+                snap=self.snapshots[k].copy();snap['catalog_sha256']=event['catalog_sha256'];snap['catalog_revision']=self.ref_version
+                self.snapshots[k]=snap
+        # Preserve reviewed rates/profile only when no rate catalog within that month's scope changed.
+        if old_profile and not any(m==old_profile['period'] for m,d in stale):
+            try:self.save_profile(old_profile)
+            except ValueError:pass
+        return self.summary()|{'review_required':old_profile if not self.profile else None,'invalidated':event['invalidated']}
     def validate_profile(self,q):
         self.require_ref();month=period(q.get('period'));active=q.get('active');inactive=q.get('inactive');exhaustive=q.get('exhaustive',[])
         for items in (active,inactive,exhaustive):
             if not isinstance(items,list) or any(not isinstance(x,str) for x in items) or len(set(items))!=len(items):raise ValueError('Invalid district selection.')
         if set(active)|set(inactive)!=set(DISTRICTS) or set(active)&set(inactive) or not active:raise ValueError('Review every district; select active or explicitly no memo.')
         if not set(exhaustive)<=set(active):raise ValueError('Exhaustive eligibility policy must belong to active districts.')
+        if any(m==month for m,d in self.requires_memo):raise ValueError('Re-extract the memo(s) affected by the catalog change before saving: '+', '.join(sorted(d for m,d in self.requires_memo if m==month)))
         existing={d:s for (m,d),s in self.snapshots.items() if m==month}
         if set(existing)!=set(active):raise ValueError('Review and activate exactly one memo per active district; do not mark an activated district inactive.')
         snaps=[existing[d] for d in sorted(active)];validated_snapshots(snaps,BytesIO(self.ref),month)
@@ -157,6 +188,7 @@ class LocalEngine:
         if not (reviewer and approval):raise ValueError('Reviewer and approval reference required.')
         profile={'period':month,'ref_version':self.ref_version,'snapshot_versions':{d:sha(canonical(existing[d])) for d in sorted(active)},'active':sorted(active),'inactive':sorted(inactive),'exhaustive':sorted(exhaustive),'dealer_policy':dealer,'excluded':excl,'material':mat,'mapped_nlu':q.get('mapped_nlu') is True,'wvis_credit_mode':mode,'credit':credit,'reviewer':reviewer,'approval':approval,'confirmed':True}
         if scope:profile['product_scope']=scope
+        if self.catalog_edits:profile['catalog_edit_digest']=sha(canonical(self.catalog_edits))
         return profile
     def save_profile(self,q):
         self.profile=self.validate_profile(q);self.profile_id=sha(canonical(self.profile));return self.summary()
@@ -168,9 +200,9 @@ class LocalEngine:
         if not self.profile:raise ValueError('Save a monthly setup first.')
         self.assert_profile(self.profile['period'])
         # Only current reviewed month, minimized catalog and rates. No raw query/payment/memo PDF.
-        payload={'schema':'fl-local-1','ref':base64.b64encode(self.ref).decode(),'ref_version':self.ref_version,'snapshots':[s for (m,d),s in self.snapshots.items() if m==self.profile['period']],'profile':self.profile,'profile_id':self.profile_id}
+        payload={'schema':'fl-local-1','ref':base64.b64encode(self.ref).decode(),'ref_version':self.ref_version,'snapshots':[s for (m,d),s in self.snapshots.items() if m==self.profile['period']],'profile':self.profile,'profile_id':self.profile_id,'catalog_edits':self.catalog_edits}
         return {'setup':json.dumps(payload,separators=(',',':'),default=str)}
-    def restore(self,data):
+    def restore(self,data,reviewed_period=None):
         if len(data)>6_000_000:raise ValueError('Setup file too large.')
         a=json.loads(data)
         if a.get('schema')!='fl-local-1':raise ValueError('Invalid setup format.')
@@ -185,6 +217,9 @@ class LocalEngine:
                 if any(any(x is not None for x in r) for r in sh.iter_rows(min_row=2,values_only=True)):raise ValueError('Stored setup must not include payment or legacy transaction records.')
         finally:b.close()
         tmp=LocalEngine();tmp.ref=ref;tmp.ref_version=a['ref_version']
+        edits=a.get('catalog_edits',[])
+        if not isinstance(edits,list) or len(edits)>500 or any(not isinstance(e,dict) for e in edits):raise ValueError('Invalid catalog audit.')
+        tmp.catalog_edits=edits
         if not isinstance(a['snapshots'],list) or len(a['snapshots'])>6:raise ValueError('Invalid memo snapshots.')
         for s in a['snapshots']:
             k=(s['period'],s['district'])
@@ -192,21 +227,28 @@ class LocalEngine:
             tmp.snapshots[k]=s
         p=tmp.validate_profile(a['profile'])
         if p!=a['profile'] or sha(canonical(p))!=a['profile_id']:raise ValueError('Setup integrity check failed.')
-        # Restore as review-required. The operator must confirm same monthly scope before processing.
-        tmp.profile=None;tmp.profile_id=None;self.__dict__.update(tmp.__dict__)
-        return self.summary()|{'review_required':p}
+        # Only an explicitly remembered local-browser setup may resume its exact reviewed month.
+        # A downloaded setup remains review-required.
+        if reviewed_period is not None:
+            if p['period']!=period(reviewed_period):raise ValueError('Saved setup is for a different month. Review the applicable monthly memos.')
+            tmp.profile=p;tmp.profile_id=a['profile_id']
+        else:tmp.profile=None;tmp.profile_id=None
+        self.__dict__.update(tmp.__dict__)
+        return self.summary()|{'review_required':None if self.profile else p}
     def process(self,data,q):
         month=period(q.get('period'));p=self.assert_profile(month);week=q.get('week');
         if type(week) is not int or not 1<=week<=6:raise ValueError('Select Week 1–6.')
         if not self.payment or q.get('payment_confirmed') is not True:raise ValueError('Load a current payment reference and confirm freshness for this run.')
         if q.get('confirmed') is not True:raise ValueError('Verify selected month and week before computing.')
+        if q.get('confirmation_method')=='generate_click' and (q.get('profile_id')!=self.profile_id or q.get('payment_sha256')!=self.payment_meta['file_sha256']):raise ValueError('Weekly reference changed. Review the current run details.')
         workbook_guard(data);snaps=[self.snapshots[(month,d)] for d in p['active']];config=coverage_config(month,p['active'],p['inactive'],lines(p['excluded'],2),lines(p['material'],3),p.get('product_scope'))
         ref=BytesIO(self.ref);s,b,c=run(BytesIO(data),ref,False,coverage=config,verified_rates=snaps,segregate_mapped_nlu=p['mapped_nlu'])
         rows=eligibility_and_payments(c,ref,month,week,p['dealer_policy'],verified_rates=snaps,strict_memo=True,credit_memo_clear=p['credit'].splitlines(),exhaustive_dealer_policy=p['exhaustive'],payment_reference=self.payment,wvis_credit_mode=p['wvis_credit_mode'],wvis_credit_excluded=p['credit'].splitlines())
         rows=apply_zero_overrides(rows,lines(q.get('overrides',''),2),text(q.get('override_approval',''),500));d,files=build_drafts(rows,b,ref,month,week,snaps)
-        provenance=self.payment_meta|{'freshness_confirmed':True,'processed_at_utc':datetime.now(timezone.utc).isoformat()};s['payment_reference']=provenance;s['monthly_profile_id']=self.profile_id;s['monthly_profile']=p;s['raw_sha256']=sha(data)
+        provenance=self.payment_meta|{'freshness_confirmed':True,'confirmation_method':q.get('confirmation_method','explicit_flags'),'processed_at_utc':datetime.now(timezone.utc).isoformat()};s['payment_reference']=provenance;s['monthly_profile_id']=self.profile_id;s['monthly_profile']=p;s['raw_sha256']=sha(data)
         files['Payment_Reference_Provenance.json']=json.dumps(provenance,indent=2).encode();files['Monthly_Setup_Provenance.json']=json.dumps(p|{'id':self.profile_id},indent=2).encode()
-        view=['Source row','Mapped district','Unified model','Final draft incentive','Eligibility status','Payment status','Payment channel']
+        files['Catalog_Edit_Provenance.json']=json.dumps(self.catalog_edits,indent=2).encode()
+        view=['Source row','Mapped district','Material Code','Unified model','Final draft incentive','Eligibility status','Payment status','Payment channel']
         # Show every blocker, including pre-cleaning and group identity conflicts. No payment IDs in the UI.
         _,payment_holds=funding_groups(rows);hold_rows={r['Source row'] for r in payment_holds}
         review=[]
@@ -220,7 +262,7 @@ class LocalEngine:
             for r in b.get(reason,[]):
                 review.append({'Source row':r['Source row'],'Mapped district':None,'Unified model':r.get('Material Name'),'Final draft incentive':None,'Eligibility status':'Review — '+reason,'Payment status':'Not payable','Payment channel':None,'blocker':True})
         review.sort(key=lambda r:r['Source row'])
-        return {'counts':s['counts'],'draft':d,'review':review,'payment_reference':provenance,'downloads':[package('FL_TEST_DRAFTS.zip',draft_zip(files)),package('FL_diagnostic_audit.zip',audit_zip(s,b,rows))],'individual_downloads':[package(n,f) for n,f in files.items() if n.endswith('.xlsx')]}
+        return {'counts':s['counts'],'draft':d,'review':review,'payment_reference':provenance,'downloads':[package(f'DRAFT_FL_{month}_Week_{week}_Supporting_Documents.zip' if not d['blockers'] and d['draft_total']==d['funding_total'] and d['draft_total']>0 else 'FL_TEST_DRAFTS.zip',draft_zip(files)),package('FL_diagnostic_audit.zip',audit_zip(s,b,rows))],'individual_downloads':[package(n,f) for n,f in files.items() if n.endswith('.xlsx')]}
 
 SESSION=LocalEngine()
 def dispatch(command,metadata='{}',file_bytes=b''):
@@ -233,9 +275,13 @@ def dispatch(command,metadata='{}',file_bytes=b''):
         elif command=='import_policy':r=SESSION.import_policy(data,q)
         elif command=='memo_preview':r=SESSION.memo_preview(data,q)
         elif command=='memo_activate':r=SESSION.memo_activate(q)
+        elif command=='catalog_list':r=SESSION.catalog_list()
+        elif command=='catalog_preview':r=SESSION.catalog_preview(q)
+        elif command=='catalog_apply':r=SESSION.catalog_apply(q)
         elif command=='save_profile':r=SESSION.save_profile(q)
         elif command=='export_setup':r=SESSION.export_setup()
         elif command=='restore_setup':r=SESSION.restore(data)
+        elif command=='resume_local_setup':r=SESSION.restore(data,period(q.get('period')))
         elif command=='process':r=SESSION.process(data,q)
         else:raise ValueError('Unsupported operation.')
         return json.dumps({'ok':True,'result':r},default=str)
