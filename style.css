@@ -2,3 +2,5 @@
 .model-list{display:grid;gap:.4rem;max-height:65vh;overflow:auto;margin-top:.6rem}.catalog-item{display:flex;flex-direction:column;align-items:flex-start;text-align:left;padding:.65rem .8rem;gap:.25rem;width:100%}.catalog-item strong{overflow-wrap:anywhere}.catalog-item .sub{font-size:.8rem}.model-list .catalog-item:hover{border-color:#24745c}#modelDetails{overflow-wrap:anywhere}#weeklyPayment{margin:.5rem 0;overflow-wrap:anywhere}#catalogPreview,#catalogApplyStatus{margin-top:.6rem}
 
 .batch-box{background:#f0f7f3;border:1px solid #bcdbcb;border-radius:10px;padding:14px;margin:8px 0 14px}.batch-box label{font-size:15px;margin-top:0}.batch-box .sub{margin:5px 0 10px}.batch-box input[type=file]{background:white;margin:0}.batch-box .status{overflow-wrap:anywhere;margin-bottom:0}
+
+#memoResult h3{margin:12px 0 4px}#memoResult details summary{color:#176b4c}#memoScope{margin-bottom:8px}#noOtherMemos{font-size:13px}

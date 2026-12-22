@@ -18,8 +18,8 @@ def read_pdf(data):
     if p.is_encrypted or len(p.pages)>30: raise ValueError('Encrypted PDF or over 30 pages; review manually.')
     return [x.extract_text(extraction_mode='layout') or '' for x in p.pages]
 
-def extract(data, filename='memo.pdf', policy=None, exact_models=()):
-    pages=read_pdf(data)
+def extract(data, filename='memo.pdf', policy=None, exact_models=(), pages=None):
+    pages=read_pdf(data) if pages is None else pages
     from memo_policy import confirmed_document
     supplied=confirmed_document(policy,data,filename,pages)
     if supplied:return supplied
