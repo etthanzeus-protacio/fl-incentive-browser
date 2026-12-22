@@ -1,4 +1,4 @@
-# FL Incentive Hub v0.25 — browser UAT
+# FL Incentive Hub v0.26 — browser UAT
 
 Static browser application. No server-side Python, no API, no database, no app installation. All sample inputs are fictional. The public UAT must not be used to process real personal/payment/business data until approved by the company. Hosting exposes the app source and the general validation logic, including template fields. Actual memo-specific mappings, source hashes, reviewed corrections, rates, and dealer rosters are **not** included in this deployment.
 
@@ -32,3 +32,6 @@ Important limitations: no OCR for arbitrary scanned memos, no live Google Sheets
 
 ## Version and dependencies
 v0.25 opens on an operator-first weekly view with setup, file and filing-period readiness. It separates monthly maintenance and advanced/manual troubleshooting without removing validation gates. It retains automatic scope suggestion for a single supported memo heading, on-selection rate extraction, lazy optional rate export, explicit one-click review and reuse of an exact already-reviewed memo. New and ambiguous memos still require review. It keeps the local browser engine and adds a two-file batch selector with content-based classification. No Google sign-in or API key is required for this workflow. Funding, Master Sell-Out and K3 draft exports approximate the original visible layout, colors, fonts and widths from template structural metadata. Master summary remains static, not an original live PivotTable or macro-enabled workbook. It supports reviewed model edits, restores a remembered current-month setup, detects supported Monday query filenames, clears stale week selections, and makes the reconciled ZIP the primary output. It uses bundled unmodified Pyodide 0.29.3 and local Python wheels. See THIRD_PARTY_NOTICES.md. 
+
+## v0.26 memo reader
+Recognizes explicit supported product/rate headers, repeated headers across pages, PHP/P/₱ and per-unit notation, and labeled issue/coverage variants. Evidence includes source page and line; multiple districts, conflicting dates, unsupported conditions, ambiguous headings and unsupported continuation hold activation. Exact reviewed private interpretations remain separately supported. This is a local deterministic reader, not a general AI or OCR engine; all new memos still need approval and actual-data reconciliation. No company memos or rates are embedded.
