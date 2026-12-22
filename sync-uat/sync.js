@@ -1,14 +1,14 @@
 'use strict';
 (() => {
  const $=id=>document.getElementById(id);
- const SCOPE='https://www.googleapis.com/auth/spreadsheets.readonly';
+ const SCOPE='https://www.googleapis.com/auth/drive.file';
  const TITLE='FL Hub UAT - Fictional Payments';
  const ROWS=[['FL No.','GCASH #'],['FL01','09122222222'],['FL02','00123456789 /BDO']];
  const ENC=new TextEncoder();
- let worker,seq=0,waiters=new Map(),profile=null,raw=null,ready=false,busy=false,token=null,expires=0,issuedClient=null;
+ let worker,seq=0,waiters=new Map(),profile=null,raw=null,ready=false,busy=false,token=null,expires=0,issuedClient=null,selectedId=null,pickerReady=false;
  const text=(id,msg,css)=>{const node=$(id);node.textContent=msg;if(css)node.className=css;};
  function clearResult(){ $('exports').replaceChildren();text('result','No filing package available.','empty'); }
- function clearAccess(){token=null;expires=0;issuedClient=null;}
+ function clearAccess(){token=null;expires=0;issuedClient=null;selectedId=null;}
  function sheetId(s){
   s=s.trim();
   if(s.startsWith('https://')){const u=new URL(s);if(u.hostname!=='docs.google.com'||u.port||u.username||u.password)throw Error('Use the fictional Google Sheets URL.');s=u.pathname.match(/^\/spreadsheets\/d\/([\w-]+)(?:\/|$)/)?.[1]||'';}
@@ -16,13 +16,14 @@
   return s;
  }
  function clientId(){const c=$('client').value.trim();if(!/^\d+-[\w-]+\.apps\.googleusercontent\.com$/.test(c))throw Error('Enter a Web application client ID (not the secret).');return c;}
+ function pickerKey(){const k=$('key').value.trim();if(!/^AIza[\w-]{20,80}$/.test(k))throw Error('Enter your restricted Google Picker API key.');return k;}
  function controls(){
-  $('client').disabled=$('sheet').disabled=$('testConfirm').disabled=busy;
-  let valid=false;try{clientId();sheetId($('sheet').value);valid=true}catch{}
-  $('generate').disabled=!ready||busy||!valid||!$('testConfirm').checked;
+  $('client').disabled=$('key').disabled=$('sheet').disabled=$('testConfirm').disabled=busy;
+  let valid=false;try{clientId();pickerKey();sheetId($('sheet').value);valid=true}catch{}
+  $('generate').disabled=!ready||!pickerReady||busy||!valid||!$('testConfirm').checked;
   $('disconnect').disabled=busy||!token;
  }
- for(const id of ['client','sheet','testConfirm']){
+ for(const id of ['client','key','sheet','testConfirm']){
   $(id).addEventListener('input',()=>{clearAccess();clearResult();controls()});
  }
  $('disconnect').onclick=()=>{clearAccess();clearResult();text('authStatus','Local token cleared. To revoke access, use your Google Account third-party connections.','sub');controls()};
@@ -52,7 +53,8 @@
      client_id:c,scope:SCOPE,include_granted_scopes:false,
      callback:r=>{
       if(done)return;
-      if(r.error||!r.access_token||!g.hasGrantedAllScopes(r,SCOPE)){end(Error('Google authorization was not granted for read-only Sheets access.'));return}
+      if(r.error||!r.access_token||!g.hasGrantedAllScopes(r,SCOPE)){end(Error('Google did not grant the per-file scope. Check that drive.file is enabled.'));return}
+      const granted=String(r.scope||'').split(/\s+/);if(granted.some(v=>/\/(?:drive|drive\.readonly|spreadsheets|spreadsheets\.readonly)$/.test(v))){end(Error('Unexpected broad Google permission was granted. Revoke the old app authorization and retry only the file-specific scope.'));return}
       token=r.access_token;issuedClient=c;expires=Date.now()+Math.min(Number(r.expires_in)||3600,3600)*1000;end(null,token);
      },
      error_callback:()=>end(Error('Google sign-in popup could not complete. Allow the Google popup and try again.'))
@@ -61,13 +63,42 @@
    }catch{end(Error('Google sign-in could not start. Check the Web client ID and authorised JavaScript origin.'))}
   });
  }
+ function loadPicker(){
+  const deadline=Date.now()+20000;
+  const start=()=>{
+   if(window.gapi?.load){try{window.gapi.load('picker',()=>{pickerReady=!!window.google?.picker?.PickerBuilder;controls();if(!pickerReady)text('authStatus','Google Picker could not load; refresh the page.','status error')});}catch{ text('authStatus','Google Picker library could not initialize.','status error');}return}
+   if(Date.now()<deadline)setTimeout(start,150);else text('authStatus','Google Picker library did not load. Refresh and retry.','status error');
+  };start()
+ }
+ function chooseFile(id,c,k,access){
+  if(selectedId===id)return Promise.resolve(id);
+  const p=window.google?.picker;
+  if(!pickerReady||!p?.PickerBuilder)throw Error('Google Picker is not ready. Refresh the page.');
+  return new Promise((resolve,reject)=>{
+   let done=false,picker;
+   const finish=(err,val)=>{if(done)return;done=true;clearTimeout(timer);if(err){try{picker?.setVisible(false)}catch{}reject(err)}else resolve(val)};
+   const timer=setTimeout(()=>finish(Error('File picker timed out. Try again.')),180000);
+   try{
+    const sp='application/vnd.google-apps.spreadsheet';
+    const view=new p.DocsView(p.ViewId.SPREADSHEETS).setFileIds(id).setMimeTypes(sp).setMode(p.DocsViewMode.LIST);
+    picker=new p.PickerBuilder().addView(view).setAppId(c.split('-')[0]).setDeveloperKey(k).setOAuthToken(access).setOrigin(location.origin).setTitle('Choose the fictional UAT payment spreadsheet only').setSelectableMimeTypes(sp).setCallback(data=>{
+     if(data.action===p.Action.CANCEL){finish(Error('File selection canceled. No data retrieved.'));return}
+     if(data.action!==p.Action.PICKED)return;
+     const docs=data[p.Response.DOCUMENTS]||[];
+     if(docs.length!==1||docs[0][p.Document.ID]!==id){clearAccess();finish(Error('The chosen document does not match the expected fictional ID. No sheet data retrieved. Revoke app access if you selected a real file.'));return}
+     selectedId=id;finish(null,id);
+    }).build();
+    picker.setVisible(true);
+   }catch{finish(Error('Google Picker could not open. Check the API key restrictions and enabled APIs.'))}
+  });
+ }
  async function googleJSON(url,access){
   const ac=new AbortController();const timer=setTimeout(()=>ac.abort(),20000);
   try{
    const r=await fetch(url,{headers:{Authorization:'Bearer '+access},credentials:'omit',cache:'no-store',signal:ac.signal,redirect:'error',referrerPolicy:'no-referrer'});
    if(!r.ok){
     if(r.status===401)clearAccess();
-    if(r.status===403)throw Error('Google denied access. Check the fictional test account, Sheets API, test user and read-only scope.');
+    if(r.status===403)throw Error('Google denied access. Check the Picker selection, Sheets API, test user and file-specific scope.');
     if(r.status===404)throw Error('Fictional sheet not found. Verify the ID and test account.');
     throw Error('Google Sheets retrieval failed. No filing package generated.');
    }
@@ -100,11 +131,14 @@
   if(!ready||busy||!$('testConfirm').checked)return;
   clearResult();busy=true;controls();
   try{
-   const c=clientId(),id=sheetId($('sheet').value);
+   const c=clientId(),id=sheetId($('sheet').value),k=pickerKey();
    text('result','Waiting for the fictional test Google sign-in…','status');
    // Token request runs from the click gesture before any async network call.
    const access=await authorize(c);
-   text('authStatus','Read-only test session authorized.','sub');
+   text('authStatus','Per-file scope authorized. Choose only the expected fictional file.','sub');
+   text('result','Waiting for the fictional file selection…','status');
+   await chooseFile(id,c,k,access);
+   text('authStatus','Fictional file selected; app will send only read requests.','sub');
    text('result','Retrieving current fictional Sheet…','status');
    const csv=await retrieveSheet(id,access);
    const state=await call('payment',{filename:'Google_Browser_UAT_Payments.csv'},csv);
@@ -132,5 +166,5 @@
    ready=true;text('engineStatus','Reviewed fictional setup and raw file ready.','status');controls();
   }catch(e){text('engineStatus',e.message||'Unable to load the demo.','status error')}
  }
- controls();start();
+ controls();loadPicker();start();
 })();
