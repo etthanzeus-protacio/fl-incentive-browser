@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client 'wasm-unsafe-eval'; style-src 'self' https://accounts.google.com/gsi/style; frame-src https://accounts.google.com/gsi/; connect-src 'self' https://accounts.google.com/gsi/ https://sheets.googleapis.com; worker-src 'self'; img-src 'self' blob: data:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>FL Hub | Browser Sync UAT</title><link rel="stylesheet" href="../style.css?v=019"><link rel="stylesheet" href="sync.css?v=1">
+<script src="https://accounts.google.com/gsi/client" async defer></script>
+<script src="sync.js?v=1" defer></script>
+</head>
+<body>
+<header><div class="brand"><span class="logo">FL</span><div><h1>FL Incentive Hub</h1><p>Payment sync · fictional test</p></div></div><span class="tag">Browser Sync UAT · v0.20</span></header>
+<main>
+<div class="notice"><strong>Fictional data only.</strong> Use an isolated test Google account. Google Sheets read-only authorization can read all sheets that account has access to. Do not authorize a company-data account, enter an actual payment sheet, or file any outputs. No client secret needed.</div>
+<div class="heading"><h2>One-click payment sync test</h2><p>The reviewed fictional December setup and raw fixture are ready automatically. No launcher, software install, or manual payment export.</p></div>
+<div class="layout weekly">
+<div>
+<section class="panel"><h3>1 · Connect fictional sheet</h3>
+<label for="client">Web OAuth client ID</label><input id="client" type="text" placeholder="…apps.googleusercontent.com" autocomplete="off" spellcheck="false">
+<label for="sheet">Fictional Sheet URL or spreadsheet ID</label><input id="sheet" type="text" placeholder="https://docs.google.com/spreadsheets/d/…" autocomplete="off" spellcheck="false">
+<p class="sub">Expected sheet title: <strong>FL Hub UAT - Fictional Payments</strong>. Tab <strong>SUMMARY</strong>, plain-text columns A:B. <a href="../demo/DEMO_Payments.xlsx">Download fictional fixture</a>.</p>
+<label class="check"><input type="checkbox" id="testConfirm">I'm using an isolated fictional-only Google test account and sheet.</label>
+<div id="authStatus" role="status" class="sub">Google sign-in will open on Generate. Only the read-only scope is requested.</div>
+</section>
+<section class="panel"><h3>2 · Generate</h3><p id="engineStatus" class="sub" role="status">Loading local calculation engine…</p>
+<div class="metrics"><div class="metric"><small>Period</small><b>Dec 2026</b></div><div class="metric"><small>Filing week</small><b>2</b></div></div>
+<p class="sub">Built-in fictional raw file: <a href="../demo/DEMO_Raw.xlsx">DEMO_Raw.xlsx</a>. It is loaded automatically for this test.</p>
+<button class="primary wide" id="generate" disabled>Sync Google Sheet &amp; generate</button>
+<button class="quiet wide" id="disconnect" disabled>Clear session access</button>
+</section>
+</div>
+<div>
+<section class="panel"><h3>Draft reconciliation</h3><p class="sub">Expected fixture: ₱350 across 2 payable transactions (₱250 GCash and ₱100 BDO).</p><div id="result" class="empty" role="status">No test run yet.</div><div id="exports" class="downloads"></div></section>
+<section class="panel"><h3>Fail-closed checks</h3><ul class="checklist"><li>Wrong sheet name, numeric cells, altered or missing fixture rows stop the run.</li><li>Sign-in/network failures withhold the ZIP; previous output is cleared before retry.</li><li>The Google access token is held in memory for this tab only. Client ID and Sheet ID are not saved.</li><li>Testing consent may expire; sign in again when prompted.</li></ul><p class="sub"><a href="../">Return to stable v0.19 demo</a></p></section>
+</div>
+</div>
+</main>
+</body></html>
