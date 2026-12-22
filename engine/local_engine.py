@@ -102,6 +102,22 @@ def classify_weekly_input(data,name):
     finally:b.close()
 
 
+def period_file_names(files,month,week):
+    """Apply the reviewed run period to all supporting-document members."""
+    tag=f'FL_{month}_Week_{week}'
+    result={}
+    for name,data in files.items():
+        if name.startswith('DRAFT_'):
+            new='DRAFT_'+tag+'_'+name.removeprefix('DRAFT_')
+        elif name.startswith('TEST_'):
+            new='TEST_'+tag+'_'+name.removeprefix('TEST_')
+        else:
+            new=tag+'_'+name
+        if new in result:raise ValueError('Duplicate supporting document filename.')
+        result[new]=data
+    return result
+
+
 class LocalEngine:
     def __init__(self):self.clear()
     def clear(self):self.ref=None;self.ref_version=None;self.snapshots={};self.pending=None;self.profile=None;self.profile_id=None;self.payment=None;self.payment_meta=None;self.policy=None;self.policy_info=None;self.catalog_pending=None;self.catalog_edits=[];self.requires_memo=set()
@@ -293,7 +309,8 @@ class LocalEngine:
             for r in b.get(reason,[]):
                 review.append({'Source row':r['Source row'],'Mapped district':None,'Unified model':r.get('Material Name'),'Final draft incentive':None,'Eligibility status':'Review — '+reason,'Payment status':'Not payable','Payment channel':None,'blocker':True})
         review.sort(key=lambda r:r['Source row'])
-        return {'counts':s['counts'],'draft':d,'review':review,'payment_reference':provenance,'downloads':[package(f'DRAFT_FL_{month}_Week_{week}_Supporting_Documents.zip' if not d['blockers'] and d['draft_total']==d['funding_total'] and d['draft_total']>0 else 'FL_TEST_DRAFTS.zip',draft_zip(files)),package('FL_diagnostic_audit.zip',audit_zip(s,b,rows))],'individual_downloads':[package(n,f) for n,f in files.items() if n.endswith('.xlsx')]}
+        named=period_file_names(files,month,week)
+        return {'counts':s['counts'],'draft':d,'review':review,'payment_reference':provenance,'downloads':[package(f'DRAFT_FL_{month}_Week_{week}_Supporting_Documents.zip' if not d['blockers'] and d['draft_total']==d['funding_total'] and d['draft_total']>0 else f'TEST_FL_{month}_Week_{week}_Diagnostic_Only.zip',draft_zip(named)),package(f'FL_{month}_Week_{week}_Diagnostic_Audit.zip',audit_zip(s,b,rows))],'individual_downloads':[package(n,f) for n,f in named.items() if n.endswith('.xlsx')]}
 
 SESSION=LocalEngine()
 def dispatch(command,metadata='{}',file_bytes=b''):
